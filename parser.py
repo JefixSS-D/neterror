@@ -60,7 +60,11 @@ async def parse_all():
 
     print(f"[parser] использую сессию: {session_path}")
     client = TelegramClient(session_path, api_id, api_hash)
-    await client.start()
+    await client.connect()
+    if not await client.is_user_authorized():
+        print("[parser] сессия не авторизована — перевойди в аккаунт по QR")
+        await client.disconnect()
+        return
 
     for chat_username in chats:
         chat = None

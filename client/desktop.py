@@ -345,7 +345,12 @@ class App(ctk.CTk):
         sidebar.grid_propagate(False)
 
         ctk.CTkLabel(sidebar, text="✦ net_error_bot", font=("Segoe UI Bold", 19), text_color=ACCENT).pack(pady=(22, 4))
-        ctk.CTkLabel(sidebar, text="v" + self.api.me().get("update", {}).get("current", "1.0.0"),
+        try:
+            from core.paths import resource_path
+            _ver = resource_path("VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
+        except Exception:
+            _ver = "1.0.0"
+        ctk.CTkLabel(sidebar, text="v" + _ver,
                      font=("Consolas", 11), text_color=MUTED).pack(pady=(0, 22))
 
         items = [
@@ -402,28 +407,61 @@ class App(ctk.CTk):
         self.toast(status, ACCENT if (self.api.user or {}).get("must_change_password") else OK)
 
     def poll_state(self):
+        # Runs the /api/state call in a THREAD: doing it on the UI thread
+        # froze the window ("Не отвечает") whenever the server was busy
+        # (e.g. during warmup) — httpx waited up to the full timeout.
         if not self.api.token:
             return
-        st = self.api.state()
-        if not st.get("ok") or not st.get("enabled"):
-            self.toast("⛔ Доступ отозван основателем", BAD)
-            self.do_logout()
-            return
-        if st.get("permissions") != self.api.permissions:
-            self.api.permissions = st["permissions"]
-            self.toast("⚡ Права обновлены основателем — меню перестроено", ACCENT)
-            self._rebuild_nav_visibility()
-        self.after(3000, self.poll_state)
+
+        def work():
+            st = self.api.state()
+            err = str(st.get("error", ""))
+
+            def apply():
+                if not st.get("ok"):
+                    if err.startswith("Нет связи"):
+                        self.after(3000, self.poll_state)  # transient: keep session
+                        return
+                    self.toast("⛔ Доступ отозван основателем", BAD)
+                    self.do_logout()
+                    return
+                if not st.get("enabled"):
+                    self.toast("⛔ Доступ отозван основателем", BAD)
+                    self.do_logout()
+                    return
+                if st.get("permissions") != self.api.permissions:
+                    self.api.permissions = st["permissions"]
+                    self.toast("⚡ Права обновлены основателем — меню перестроено", ACCENT)
+                    self._rebuild_nav_visibility()
+                self.after(3000, self.poll_state)
+            self.after(0, apply)
+        threading.Thread(target=work, daemon=True).start()
 
     def sync_state(self):
-        me = self.api.me()
-        self.api.permissions = me.get("permissions", {})
-        u = self.api.user or me.get("user", {})
-        dome = f"  ·  🌐 {self.tunnel_url}" if self.tunnel_url else ""
+        # Render instantly from the login/token-login payload; refresh from
+        # the server in a thread (a synchronous me() here froze the UI).
+        u = self.api.user or {}
+        dome = f"  ·  🌐 {self.tunnel_url}" if getattr(self, "tunnel_url", "") else ""
         self.lbl_top.configure(
             text=f"👤 {u.get('login','?')}  ·  {u.get('role','?').upper()}  ·  {self.api.hwid}{dome}"
         )
         self._rebuild_nav_visibility()
+
+        def work():
+            me = self.api.me()
+            if not me.get("ok"):
+                return
+
+            def apply():
+                self.api.permissions = me.get("permissions", self.api.permissions)
+                uu = me.get("user", {})
+                dome2 = f"  ·  🌐 {self.tunnel_url}" if getattr(self, "tunnel_url", "") else ""
+                self.lbl_top.configure(
+                    text=f"👤 {uu.get('login','?')}  ·  {uu.get('role','?').upper()}  ·  {self.api.hwid}{dome2}"
+                )
+                self._rebuild_nav_visibility()
+            self.after(0, apply)
+        threading.Thread(target=work, daemon=True).start()
 
     def _rebuild_nav_visibility(self):
         perms = self.api.permissions
@@ -447,12 +485,19 @@ class App(ctk.CTk):
         lbl = ctk.CTkLabel(d, text="", text_color=BAD)
         lbl.pack()
         def save():
-            r = self.api.change_password(e_old.get(), e_new.get())
-            if r.get("ok"):
-                self.toast("✅ Пароль изменён", OK)
-                d.destroy()
-            else:
-                lbl.configure(text=r.get("error", "Ошибка"))
+            old_pw, new_pw = e_old.get(), e_new.get()
+
+            def work():
+                r = self.api.change_password(old_pw, new_pw)
+
+                def done():
+                    if r.get("ok"):
+                        self.toast("✅ Пароль изменён", OK)
+                        d.destroy()
+                    else:
+                        lbl.configure(text=r.get("error", "Ошибка"))
+                self.after(0, done)
+            threading.Thread(target=work, daemon=True).start()
         b = ctk.CTkButton(d, text="Сохранить", height=40, command=save)
         style_button(b, primary=True)
         b.pack(fill="x", padx=26, pady=10)
@@ -466,6 +511,7 @@ class App(ctk.CTk):
 
     def show_tab(self, key: str):
         self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
+        self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1  # stop warmup-log polling
         self.current_tab = key
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
@@ -1028,43 +1074,79 @@ class App(ctk.CTk):
     def tab_warmup(self):
         f = self.content
         ctk.CTkLabel(f, text="🔥 Прогрев аккаунтов", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
-        ctk.CTkLabel(f, text="Живые действия от имени аккаунта (подписки, реакции, чтение) — повышает доверие Telegram на старте.",
+        ctk.CTkLabel(f, text="Как в веб-панели: план по дням (профиль → подписки/чтение → чаты и диалоги между своими аккаунтами), кулдаун 24 ч между днями. Прогрев идёт в фоне — лог ниже обновляется сам.",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
-        self._warm_map: dict[str, int] = {}
-        self.warm_menu = ctk.CTkOptionMenu(f, values=["Загрузка аккаунтов…"], height=40, corner_radius=10)
-        self.warm_menu.pack(fill="x", padx=22, pady=(16, 8))
-        b = ctk.CTkButton(f, text="🔥 Запустить прогрев", height=42, corner_radius=10, command=self._warm_start)
+        self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1
+        self._warm_sel: dict = {}
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(16, 4))
+        self.warm_menu = ctk.CTkOptionMenu(row, values=["Загрузка аккаунтов…"], height=40, corner_radius=10)
+        self.warm_menu.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b = ctk.CTkButton(row, text="🔥 Запустить прогрев", width=200, height=40, corner_radius=10, command=self._warm_start)
         style_button(b, primary=True)
-        b.pack(fill="x", padx=22, pady=6)
-        self.txt_warm = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 13))
+        b.pack(side="left")
+        self.lbl_warm_plan = ctk.CTkLabel(f, text="", font=("Segoe UI", 12), text_color=ACCENT)
+        self.lbl_warm_plan.pack(anchor="w", padx=22)
+        self.txt_warm = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Consolas", 12))
         self.txt_warm.pack(fill="both", expand=True, padx=22, pady=14)
+        self._warm_refresh()
 
-        def load():
-            res = self.api.accounts()
-            accs = res.get("accounts") or []
-            self._warm_map = {str(a.get("phone")): int(a["id"]) for a in accs if a.get("id")}
-            values = ["Все аккаунты"] + list(self._warm_map.keys())
-
-            def show():
-                self.warm_menu.configure(values=values)
-                self.warm_menu.set(values[0])
-                self._warm_log(f"Аккаунтов в базе: {len(accs)}. Выбери аккаунт и жми «Запустить прогрев».")
-            self.after(0, show)
-        threading.Thread(target=load, daemon=True).start()
-
-    def _warm_log(self, text: str):
-        self.txt_warm.insert("end", text + "\n")
-        self.txt_warm.see("end")
-
-    def _warm_start(self):
-        choice = self.warm_menu.get()
-        aid = self._warm_map.get(choice)
-        args = {"account_id": aid} if aid else {}
-        self._warm_log(f"Запускаю прогрев: {choice}…")
+    def _warm_refresh(self):
+        token = getattr(self, "_warm_poll_token", 0)
 
         def work():
-            res = self.api.run_action("warmup", args)
-            self.after(0, lambda: self._warm_log(res.get("reply") or res.get("error", "Готово")))
+            res = self.api.warmup_status()
+
+            def show():
+                if token != getattr(self, "_warm_poll_token", token):
+                    return
+                if res.get("ok"):
+                    accs = res.get("accounts") or []
+                    prev_id = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "warm_menu") else None
+                    self._warm_sel = {"Все аккаунты": None}
+                    values = ["Все аккаунты"]
+                    for a in accs:
+                        label = f"{a.get('phone')} · день {a.get('day')} · {a.get('warm_status')} · действий: {a.get('actions')}"
+                        self._warm_sel[label] = int(a["id"])
+                        values.append(label)
+                    self.warm_menu.configure(values=values)
+                    restore = next((k for k, v in self._warm_sel.items() if v == prev_id and prev_id is not None), "Все аккаунты")
+                    self.warm_menu.set(restore if restore in values else values[0])
+                    sel_id = self._warm_sel.get(self.warm_menu.get())
+                    sel = next((a for a in accs if sel_id is not None and int(a["id"]) == sel_id), None)
+                    if sel:
+                        cd = ""
+                        lf = sel.get("last_full_warmup_date") or ""
+                        try:
+                            from datetime import datetime, timedelta
+                            if lf and datetime.now() - datetime.fromisoformat(str(lf)) < timedelta(hours=24):
+                                cd = " · ⏳ кулдаун до завтра"
+                        except Exception:
+                            pass
+                        self.lbl_warm_plan.configure(
+                            text=f"📅 День {sel.get('day')} — «{sel.get('plan_name')}» · статус: {sel.get('warm_status')} · действий сегодня: {sel.get('actions')}{cd}")
+                    else:
+                        self.lbl_warm_plan.configure(
+                            text=f"Аккаунтов: {len(accs)} · прогрев пойдёт по очереди, между аккаунтами пауза")
+                    lines = []
+                    for lg in reversed(res.get("logs") or []):
+                        err = f" · {lg.get('error')}" if lg.get("error") else ""
+                        lines.append(f"{(lg.get('created_at') or '')[11:19]} · {lg.get('phone')} · {lg.get('action')} {lg.get('target') or ''} · {lg.get('status')}{err}")
+                    self.txt_warm.delete("1.0", "end")
+                    self.txt_warm.insert("1.0", "\n".join(lines) if lines else "Логов пока нет — запусти прогрев.")
+                    self.txt_warm.see("end")
+                if getattr(self, "current_tab", "") == "warmup":
+                    self.after(4000, self._warm_refresh)
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _warm_start(self):
+        aid = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "_warm_sel") else None
+
+        def work():
+            res = self.api.warmup_start(aid)
+            self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", ""), OK if res.get("ok") else BAD),
+                                   self.after(500, self._warm_refresh)))
         threading.Thread(target=work, daemon=True).start()
 
     def tab_campaigns(self):

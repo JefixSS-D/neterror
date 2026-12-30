@@ -164,7 +164,11 @@ async def auto_search_and_rate():
     session_path = resolve_session_path(acc[2])
 
     client = TelegramClient(session_path, api_id, api_hash)
-    await client.start()
+    await client.connect()
+    if not await client.is_user_authorized():
+        log("Сессия не авторизована — перевойди в аккаунт по QR")
+        await client.disconnect()
+        return
 
     log(f"=== ЭТАП 1: ПОИСК ЧАТОВ ({len(AUTO_SEARCH_QUERIES)} ключей) ===")
 

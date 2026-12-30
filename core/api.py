@@ -93,6 +93,7 @@ async def auth_guard(request: Request, call_next):
             "ai": "ai_chat", "users": "users_manage", "settings": "settings",
             "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
             "accounts": "accounts", "campaigns": "campaigns", "chats": "parsing",
+            "warmup": "warmup",
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
@@ -549,6 +550,57 @@ async def api_chats_list(request: Request):
         cur = await db.execute("SELECT * FROM chats ORDER BY members_count DESC LIMIT 300")
         rows = await cur.fetchall()
     return {"ok": True, "chats": [dict(r) for r in rows]}
+
+
+@app.get("/api/warmup/status")
+async def api_warmup_status(request: Request):
+    """Warmup state per account + recent warmup log (web-panel parity for the exe tab)."""
+    import aiosqlite
+
+    from config import DB_PATH
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("""
+            SELECT a.id, a.phone, a.status AS acc_status,
+                   COALESCE(w.day, 1) AS day,
+                   COALESCE(w.actions_today, 0) AS actions,
+                   COALESCE(w.status, 'cold') AS warm_status,
+                   w.last_action_at, w.last_full_warmup_date
+            FROM accounts a LEFT JOIN warmup w ON a.id = w.account_id
+            ORDER BY a.id
+        """)
+        accounts = [dict(r) for r in await cur.fetchall()]
+        cur = await db.execute("SELECT * FROM warmup_logs ORDER BY id DESC LIMIT 60")
+        logs = [dict(r) for r in await cur.fetchall()]
+    import warmup as _w
+
+    for a in accounts:
+        a["plan_name"] = _w.DAY_PLANS.get(int(a["day"]), _w.DAY_PLANS[7])["name"]
+    phones = {a["id"]: a["phone"] for a in accounts}
+    for lg in logs:
+        lg["phone"] = phones.get(lg["account_id"], "?")
+    return {"ok": True, "accounts": accounts, "logs": logs}
+
+
+@app.post("/api/warmup/start")
+async def api_warmup_start(request: Request):
+    import aiosqlite
+    import warmup as w
+    from config import DB_PATH
+
+    data = await request.json()
+    aid = data.get("account_id")
+    if aid:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cur = await db.execute("SELECT phone FROM accounts WHERE id=?", (int(aid),))
+            row = await cur.fetchone()
+        if not row:
+            return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
+        asyncio.create_task(w.warmup_account(int(aid)))
+        return {"ok": True, "reply": f"🔥 Прогрев {row[0]} запущен — лог обновляется ниже"}
+    asyncio.create_task(w.warmup_all())
+    return {"ok": True, "reply": "🔥 Прогрев всех аккаунтов запущен — лог обновляется ниже"}
 
 
 @app.get("/panel/users", response_class=HTMLResponse)

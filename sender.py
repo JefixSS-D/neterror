@@ -29,6 +29,7 @@ async def send_campaign(campaign_id):
         templates = [(None, "🎁 За подарком: {handler}", 1)]
 
     allowed_accs = None
+    dead_accs = set()  # сессии, признанные неавторизованными в этом запуске
     if campaign[3]:
         allowed_accs = {int(x) for x in str(campaign[3]).split(",") if x.strip().isdigit()}
 
@@ -47,6 +48,7 @@ async def send_campaign(campaign_id):
         accs = await db.get_active_accounts()
         if allowed_accs is not None:
             accs = [a for a in accs if a[0] in allowed_accs]
+        accs = [a for a in accs if a[0] not in dead_accs]
         if not accs:
             idle_rounds += 1
             print("[sender] нет доступных аккаунтов без спам-блока")
@@ -75,7 +77,13 @@ async def send_campaign(campaign_id):
             if client:
                 await client.disconnect()
             client = TelegramClient(session_path, api_id, api_hash)
-            await client.start()
+            await client.connect()
+            if not await client.is_user_authorized():
+                print(f"[sender] аккаунт {acc[0]}: сессия не авторизована, пропускаю")
+                await client.disconnect()
+                client = None
+                dead_accs.add(acc[0])
+                continue
             current_acc = acc[0]
 
         text = random.choice(templates)[1].replace("{handler}", handler)

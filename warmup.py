@@ -1,17 +1,19 @@
 import asyncio
 import random
 import os
-import urllib.request
+from pathlib import Path
+import httpx
 from datetime import datetime, date, timedelta
 from telethon import TelegramClient, functions
 from telethon.tl.functions.channels import JoinChannelRequest, GetParticipantRequest
-from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.functions.messages import GetMessagesViewsRequest, SendReactionRequest
 from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.functions.account import (
     UpdateProfileRequest,
     UpdateBirthdayRequest,
     SetPrivacyRequest,
     UpdateUsernameRequest,
+    UpdateStatusRequest,
 )
 from telethon.tl.functions.photos import UploadProfilePhotoRequest
 from telethon.tl.types import (
@@ -25,7 +27,7 @@ from telethon.tl.types import (
 )
 from telethon.errors import UserNotParticipantError, FloodWaitError, ChatWriteForbiddenError
 import database as db
-from core.paths import resolve_session_path
+from core.paths import MEDIA_DIR, resolve_session_path
 
 # ===== СПИСКИ ДЛЯ ПРОГРЕВА =====
 
@@ -194,12 +196,23 @@ async def action_join_chat(client, account_id):
 
 
 async def action_read(client, account_id):
-    """Чтение ленты канала"""
+    """Real reading: fetch posts, bump view counters, mark as read."""
     ch = random.choice(ALL_CHANNELS)
     try:
         entity = await client.get_entity(ch)
-        async for msg in client.iter_messages(entity, limit=3):
-            pass
+        msgs = []
+        async for msg in client.iter_messages(entity, limit=5):
+            msgs.append(msg)
+        if msgs:
+            try:
+                await client(GetMessagesViewsRequest(
+                    peer=entity, id=[m.id for m in msgs], increment=True))
+            except Exception:
+                pass
+            try:
+                await client.send_read_acknowledge(entity, msgs[0].id)
+            except Exception:
+                pass
         await db.log_warmup(account_id, "read", f"@{ch}", "ok")
         return True
     except Exception as e:
@@ -263,12 +276,17 @@ async def action_saved_msg(client, account_id):
         return False
 
 
-async def action_chat_msg(client, account_id):
-    """Сообщение в случайный чат"""
+async def action_chat_msg(client, account_id, texts=None):
+    """Message in a random group chat, with typing simulation before sending."""
     chat = random.choice(ALL_CHATS)
     try:
         entity = await client.get_entity(chat)
-        text = random.choice(CHAT_TEXTS)
+        text = random.choice(texts) if texts else random.choice(CHAT_TEXTS)
+        try:
+            async with client.action(entity, "typing"):
+                await asyncio.sleep(random.randint(2, 5))
+        except Exception:
+            pass
         await client.send_message(entity, text)
         await db.log_warmup(account_id, "chat_msg", f"@{chat}", "ok")
         print(f"[warmup] сообщение в @{chat}: {text}")
@@ -279,6 +297,104 @@ async def action_chat_msg(client, account_id):
     except Exception as e:
         await db.log_warmup(account_id, "chat_msg", f"@{chat}", "error", str(e))
         return False
+
+
+# ===== УЛУЧШЕНИЯ ПРОГРЕВА (присутствие, диалоги, ИИ-тексты) =====
+
+_WARMUP_RUNNING: set = set()
+
+
+async def _download_avatar(url: str, path: str):
+    """Async avatar download (the old blocking urllib froze the server loop)."""
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as c:
+        r = await c.get(url, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_bytes(r.content)
+
+
+async def _ai_chat_texts():
+    """Short natural group phrases: Cloudflare AI when configured, else templates."""
+    try:
+        from core.cloudflare_ai import ai_ready
+
+        if await ai_ready():
+            from core.ai_message import generate_variants
+
+            variants = await asyncio.wait_for(
+                generate_variants(
+                    "короткое нейтральное сообщение в обычный групповой чат: приветствие или живая реакция на общий разговор, без рекламы, ссылок и спама",
+                    count=4, style="естественно и разговорно, по-русски", intensity=0.05,
+                ),
+                timeout=40,
+            )
+            clean = [str(v).strip() for v in (variants or []) if str(v).strip()]
+            if clean:
+                return clean
+    except Exception:
+        pass
+    return list(CHAT_TEXTS)
+
+
+async def action_inter_account(client, account_id, api_id, api_hash, me=None):
+    """Short DM exchange between two OWN accounts.
+
+    Dialogues (both sides write + read receipts) are the strongest trust
+    signal for later private outreach — channel reads/reactions alone
+    barely affect DM limits. Uses another active account from the panel.
+    """
+    peer_client = None
+    peer_phone = "—"
+    try:
+        async with db.aiosqlite.connect(db.DB_PATH) as conn:
+            cur = await conn.execute(
+                "SELECT id, session_file, phone FROM accounts WHERE id<>? AND status='active' LIMIT 5",
+                (account_id,),
+            )
+            peers = await cur.fetchall()
+        if not peers:
+            return False
+        peer_id, peer_session, peer_phone = random.choice(peers)
+        peer_client = TelegramClient(resolve_session_path(peer_session), api_id, api_hash)
+        await asyncio.wait_for(peer_client.connect(), timeout=30)
+        if not await peer_client.is_user_authorized():
+            return False
+        peer_me = await peer_client.get_me()
+        if me is None:
+            me = await client.get_me()
+        texts = await _ai_chat_texts()
+        t1 = random.choice(texts)
+        t2 = random.choice([t for t in texts if t != t1] or texts)
+        try:
+            async with client.action(peer_me, "typing"):
+                await asyncio.sleep(random.randint(2, 5))
+        except Exception:
+            pass
+        await client.send_message(peer_me, t1)
+        await asyncio.sleep(random.randint(5, 15))
+        try:
+            async with peer_client.action(me, "typing"):
+                await asyncio.sleep(random.randint(2, 5))
+        except Exception:
+            pass
+        await peer_client.send_message(me, t2)
+        await asyncio.sleep(random.randint(3, 8))
+        try:
+            await client.send_read_acknowledge(peer_me)
+        except Exception:
+            pass
+        await db.log_warmup(account_id, "inter_chat", f"@{peer_phone}", "ok")
+        print(f"[warmup] межаккаунтный диалог с {peer_phone}: ок")
+        return True
+    except Exception as e:
+        await db.log_warmup(account_id, "inter_chat", f"@{peer_phone}", "error", str(e)[:200])
+        return False
+    finally:
+        if peer_client is not None:
+            try:
+                await peer_client.disconnect()
+            except Exception:
+                pass
 
 
 # ===== ПРОФИЛЬ =====
@@ -320,22 +436,20 @@ async def setup_profile(client, account_id):
 
         await asyncio.sleep(random.randint(3, 8))
 
-        # Аватарка
+        # Аватарка (async download — blocking urllib froze the server loop)
         avatar_url = random.choice(AVATARS)
+        avatar_path = str(Path(MEDIA_DIR) / f"avatar_{account_id}.jpg")
         try:
-            os.makedirs("media", exist_ok=True)
-            avatar_path = f"media/avatar_{account_id}.jpg"
-            req = urllib.request.Request(avatar_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=15) as resp, open(avatar_path, "wb") as f:
-                f.write(resp.read())
+            await _download_avatar(avatar_url, avatar_path)
             await client(UploadProfilePhotoRequest(file=await client.upload_file(avatar_path)))
             await db.log_warmup(account_id, "profile_avatar", avatar_url, "ok")
-            try:
-                os.remove(avatar_path)
-            except:
-                pass
         except Exception as e:
             await db.log_warmup(account_id, "profile_avatar", "—", "error", str(e))
+        finally:
+            try:
+                os.remove(avatar_path)
+            except Exception:
+                pass
 
         await asyncio.sleep(random.randint(3, 8))
 
@@ -362,131 +476,172 @@ async def setup_profile(client, account_id):
 # ===== ГЛАВНАЯ ФУНКЦИЯ =====
 
 async def warmup_account(account_id):
-    async with db.aiosqlite.connect(db.DB_PATH) as conn:
-        cur = await conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,))
-        acc_row = await cur.fetchone()
+    """Run today's warmup plan for one account. Returns a result dict,
+    never raises. connect()+is_user_authorized() instead of interactive
+    client.start() (which hung the whole server event loop on a bad
+    session); presence, inter-account dialogue, AI group texts and a
+    FloodWait-aware loop; guaranteed disconnect in finally."""
+    if account_id in _WARMUP_RUNNING:
+        return {"ok": True, "skipped": True, "reply": "⏳ Прогрев этого аккаунта уже идёт"}
+    _WARMUP_RUNNING.add(account_id)
+    client = None
+    try:
+        async with db.aiosqlite.connect(db.DB_PATH) as conn:
+            conn.row_factory = db.aiosqlite.Row
+            cur = await conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,))
+            acc_row = await cur.fetchone()
+        if not acc_row:
+            return {"ok": False, "error": f"Аккаунт #{account_id} не найден"}
 
-    if not acc_row:
-        print(f"[warmup] аккаунт {account_id} не найден")
-        return
+        from core.tg_accounts import _cfg
 
-    cfg = await db.get_all_settings()
-    api_id = int(cfg["api_id"])
-    api_hash = cfg["api_hash"]
+        try:
+            api_id, api_hash = await _cfg()
+        except Exception as e:
+            await db.log_warmup(account_id, "config", "—", "error", str(e)[:200])
+            return {"ok": False, "error": str(e)[:300]}
 
-    session_path = resolve_session_path(acc_row[2])
+        session_path = resolve_session_path(acc_row["session_file"])
 
-    # ===== ПРОВЕРКА КД =====
-    warm = await db.get_warmup(account_id)
-    day = 1
-    status = "cold"
-
-    if not warm:
-        await db.upsert_warmup(account_id, day=1, status="cold")
         warm = await db.get_warmup(account_id)
-        day = 1
-        status = "cold"
-    else:
-        last_full = warm[5]
-        day = warm[2]
+        if not warm:
+            await db.upsert_warmup(account_id, day=1, status="cold")
+            warm = await db.get_warmup(account_id)
+        day = int(warm[2] or 1)
         status = warm[6]
+        last_full = warm[5]
 
         if last_full:
             try:
-                last_dt = datetime.fromisoformat(last_full)
+                last_dt = datetime.fromisoformat(str(last_full))
                 delta = datetime.now() - last_dt
                 if delta < timedelta(hours=24):
-                    hours_left = 24 - delta.total_seconds() / 3600
-                    print(f"[warmup] аккаунт {account_id}: КД, осталось {hours_left:.1f} ч")
-                    await db.log_warmup(account_id, "skip", f"cooldown: {hours_left:.1f}h left", "ok")
-                    return
-            except Exception as e:
-                print(f"[warmup] ошибка парсинга даты: {e}")
-
+                    left = 24 - delta.total_seconds() / 3600
+                    await db.log_warmup(account_id, "skip", f"cooldown: {left:.1f}h left", "ok")
+                    return {"ok": True, "skipped": True, "day": day,
+                            "reply": f"⏳ Кулдаун прогрева: осталось {left:.1f} ч (идёт день {day})"}
+            except Exception:
+                pass
         if status == "warmed" and day >= 7:
-            print(f"[warmup] аккаунт {account_id}: уже warmed")
             await db.log_warmup(account_id, "skip", f"already warmed day={day}", "ok")
-            return
+            return {"ok": True, "skipped": True, "day": day, "reply": "✅ Аккаунт уже полностью прогрет (день 7)"}
 
-    # ===== ПЛАН НА ДЕНЬ =====
-    plan = DAY_PLANS.get(day, DAY_PLANS[7])
-    limit = plan["limit"]
-    actions_list = plan["actions"]
+        plan = DAY_PLANS.get(day, DAY_PLANS[7])
+        limit = plan["limit"]
+        actions_list = plan["actions"]
+        print(f"[warmup] аккаунт {account_id}, день {day} ({plan['name']}), лимит: {limit}")
+        await db.log_warmup(account_id, "start", f"day={day} plan={plan['name']} limit={limit}", "ok")
 
-    print(f"[warmup] аккаунт {account_id}, день {day} ({plan['name']}), лимит: {limit}")
-    await db.log_warmup(account_id, "start", f"day={day} plan={plan['name']} limit={limit}", "ok")
+        client = TelegramClient(session_path, api_id, api_hash)
+        await asyncio.wait_for(client.connect(), timeout=30)
+        if not await client.is_user_authorized():
+            await db.log_warmup(account_id, "login", "—", "error", "session not authorized")
+            return {"ok": False, "error": "Сессия аккаунта не авторизована (Telegram мог отозвать вход). Зайди заново по QR во вкладке «📱 TG-аккаунты»."}
 
-    client = TelegramClient(session_path, api_id, api_hash)
-    await client.start()
+        me = await client.get_me()
+        await db.log_warmup(account_id, "login", f"@{me.username}", "ok")
+        print(f"[warmup] залогинен: {me.first_name} (@{me.username})")
 
-    me = await client.get_me()
-    print(f"[warmup] залогинен: {me.first_name} (@{me.username})")
-    await db.log_warmup(account_id, "login", f"@{me.username}", "ok")
-
-    actions = 0
-
-    # День 1 — всегда профиль
-    if day == 1:
-        await setup_profile(client, account_id)
-        actions += 3
-        await asyncio.sleep(random.randint(10, 20))
-
-    # Выполняем действия по плану
-    for _ in range(limit):
-        if actions >= limit:
-            break
-        if not actions_list:
-            break
-
-        action = random.choice(actions_list)
-
+        # Presence: appear online like a real app session.
         try:
-            if action == "subscribe_random":
-                ok = await action_subscribe_random(client, account_id)
-            elif action == "join_chat":
-                ok = await action_join_chat(client, account_id)
-            elif action == "read":
-                ok = await action_read(client, account_id)
-            elif action == "react":
-                ok = await action_react(client, account_id)
-            elif action == "view_profile":
-                ok = await action_view_profile(client, account_id)
-            elif action == "saved_msg":
-                ok = await action_saved_msg(client, account_id)
-            elif action == "chat_msg":
-                ok = await action_chat_msg(client, account_id)
-            else:
-                ok = False
+            await client(UpdateStatusRequest(offline=False))
+            await db.log_warmup(account_id, "online", "—", "ok")
+        except Exception:
+            pass
 
-            if ok:
+        actions = 0
+        if day == 1:
+            await setup_profile(client, account_id)
+            actions += 3
+            await asyncio.sleep(random.randint(10, 20))
+
+        # Dialogue between OWN accounts — strongest trust signal for outreach.
+        try:
+            if await action_inter_account(client, account_id, api_id, api_hash, me):
                 actions += 1
                 await db.inc_warmup_action(account_id)
-
         except Exception as e:
-            print(f"[warmup] action {action}: {e}")
+            print(f"[warmup] inter_account: {e}")
+        await asyncio.sleep(random.randint(10, 25))
 
-        await asyncio.sleep(random.randint(15, 45))
+        chat_texts = None
+        for _ in range(limit):
+            if actions >= limit or not actions_list:
+                break
+            action_name = random.choice(actions_list)
+            try:
+                if action_name == "subscribe_random":
+                    ok = await action_subscribe_random(client, account_id)
+                elif action_name == "join_chat":
+                    ok = await action_join_chat(client, account_id)
+                elif action_name == "read":
+                    ok = await action_read(client, account_id)
+                elif action_name == "react":
+                    ok = await action_react(client, account_id)
+                elif action_name == "view_profile":
+                    ok = await action_view_profile(client, account_id)
+                elif action_name == "saved_msg":
+                    ok = await action_saved_msg(client, account_id)
+                elif action_name == "chat_msg":
+                    if chat_texts is None:
+                        chat_texts = await _ai_chat_texts()
+                    ok = await action_chat_msg(client, account_id, chat_texts)
+                else:
+                    ok = False
+                if ok:
+                    actions += 1
+                    await db.inc_warmup_action(account_id)
+            except FloodWaitError as e:
+                wait_s = min(int(getattr(e, "seconds", 60) or 60), 900)
+                await db.log_warmup(account_id, "floodwait", action_name, "error", f"{wait_s}s")
+                print(f"[warmup] FloodWait {wait_s}s на {action_name}, жду…")
+                await asyncio.sleep(wait_s + random.randint(5, 30))
+            except Exception as e:
+                print(f"[warmup] action {action_name}: {e}")
+            await asyncio.sleep(random.randint(15, 45))
 
-    # ===== ДЕНЬ ЗАВЕРШЁН =====
-    new_day = min(day + 1, 7)
-    new_status = "warmed" if new_day >= 7 else "warming"
-    await db.upsert_warmup(account_id, day=new_day, status=new_status)
-    await db.set_warmup_day_completed(account_id)
-    await db.log_warmup(account_id, "finish", f"day {day} → {new_day} actions={actions}", "ok")
-
-    print(f"[warmup] аккаунт {account_id}: {day} → {new_day}, действий: {actions}")
-    await client.disconnect()
+        new_day = min(day + 1, 7)
+        new_status = "warmed" if new_day >= 7 else "warming"
+        await db.upsert_warmup(account_id, day=new_day, status=new_status)
+        await db.set_warmup_day_completed(account_id)
+        await db.log_warmup(account_id, "finish", f"day {day} → {new_day} actions={actions}", "ok")
+        print(f"[warmup] аккаунт {account_id}: {day} → {new_day}, действий: {actions}")
+        return {"ok": True, "day": day, "new_day": new_day, "actions": actions,
+                "reply": f"✅ Прогрев дня {day} завершён: действий {actions}. Теперь день {new_day}."}
+    except Exception as e:
+        try:
+            await db.log_warmup(account_id, "critical", "—", "error", str(e)[:300])
+        except Exception:
+            pass
+        return {"ok": False, "error": f"Прогрев упал: {e}"[:300]}
+    finally:
+        if client is not None:
+            try:
+                await client(UpdateStatusRequest(offline=True))
+            except Exception:
+                pass
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        _WARMUP_RUNNING.discard(account_id)
 
 
 async def warmup_all():
+    """Warm every active account sequentially; returns list of result dicts."""
+    results = []
     async with db.aiosqlite.connect(db.DB_PATH) as conn:
         cur = await conn.execute("SELECT id FROM accounts WHERE status='active'")
         accounts = await cur.fetchall()
-
     for (acc_id,) in accounts:
         try:
-            await warmup_account(acc_id)
-        except Exception as e:
-            print(f"[warmup] аккаунт {acc_id}: {e}")
-            await db.log_warmup(acc_id, "critical", "—", "error", str(e))
-        await asyncio.sleep(60)
+            res = await warmup_account(acc_id)
+        except Exception as e:  # warmup_account itself never raises; belt & braces
+            res = {"ok": False, "error": str(e)}
+            try:
+                await db.log_warmup(acc_id, "critical", "—", "error", str(e)[:300])
+            except Exception:
+                pass
+        results.append({"account_id": acc_id, **res})
+        await asyncio.sleep(30)
+    return results

@@ -123,7 +123,9 @@ class ClientAPI:
         self.token = ""
         self.user: dict = {}
         self.permissions: dict = {}
-        self.http = httpx.Client(timeout=30.0)
+        # Short default timeout: a hung server must never freeze the GUI
+        # for 30s. Long operations (AI chat, spam check, sync) override it.
+        self.http = httpx.Client(timeout=15.0)
 
     def _headers(self) -> dict:
         return {"X-Auth-Token": self.token, "X-HWID": self.hwid}
@@ -221,13 +223,19 @@ class ClientAPI:
         self.clear_cache()
 
     def state(self) -> dict:
-        return self._req("GET", "/api/state")
+        return self._req("GET", "/api/state", timeout=8)
 
     def me(self) -> dict:
-        return self._req("GET", "/api/me")
+        return self._req("GET", "/api/me", timeout=15)
 
     def ai_chat(self, message: str, history: list | None = None) -> dict:
-        return self._req("POST", "/api/ai/chat", json={"message": message, "history": history or []})
+        return self._req("POST", "/api/ai/chat", json={"message": message, "history": history or []}, timeout=120)
+
+    def warmup_status(self) -> dict:
+        return self._req("GET", "/api/warmup/status", timeout=15)
+
+    def warmup_start(self, account_id: int | None = None) -> dict:
+        return self._req("POST", "/api/warmup/start", json={"account_id": account_id}, timeout=20)
 
     def actions(self) -> dict:
         return self._req("GET", "/api/ai/actions")
@@ -264,7 +272,7 @@ class ClientAPI:
         return self._req("POST", f"/api/users/{user_id}/update", json=kw)
 
     def change_password(self, old: str, new: str) -> dict:
-        return self._req("POST", "/api/password", json={"old_password": old, "new_password": new})
+        return self._req("POST", "/api/password", json={"old_password": old, "new_password": new}, timeout=20)
 
     def bot_status(self) -> dict:
         return self._req("GET", "/api/bot/status")
