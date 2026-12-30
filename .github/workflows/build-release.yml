@@ -43,23 +43,12 @@ jobs:
         if: steps.obf.outcome == 'success'
         env:
           PYTHONPATH: ${{ github.workspace }}\build_src
-        run: |
-          pyinstaller --noconfirm --onefile --windowed --clean ^
-            --name net_error_bot ^
-            --paths build_src ^
-            --add-data "VERSION;." ^
-            --hidden-import customtkinter ^
-            build_src/client/desktop.py
+        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths build_src --add-data "VERSION;." --hidden-import customtkinter build_src/client/desktop.py
 
       - name: Build EXE (fallback, unobfuscated)
         id: build_fallback
         if: failure() || steps.obf.outcome != 'success'
-        run: |
-          pyinstaller --noconfirm --onefile --windowed --clean ^
-            --name net_error_bot ^
-            --add-data "VERSION;." ^
-            --hidden-import customtkinter ^
-            client/desktop.py
+        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --add-data "VERSION;." --hidden-import customtkinter client/desktop.py
 
       - name: Publish GitHub Release
         if: steps.build_obf.outcome == 'success' || steps.build_fallback.outcome == 'success'
