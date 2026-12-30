@@ -210,7 +210,33 @@ class App(ctk.CTk):
     def _on_boot_ready(self, api):
         self._boot_done = True
         self.api = api
+        # Remembered session? Enter silently, without asking the password.
+        # The server accepts the resume only from the same IP as the last
+        # password login; from another IP it asks for the password again.
+        sess = api.load_session() if hasattr(api, "load_session") else {}
+        if sess.get("token"):
+            self.lbl_startup.configure(
+                text="🔁 Проверяю сохранённый вход…\nЕсли всё ок — пароль вводить не нужно.")
+            threading.Thread(target=self._auto_login, daemon=True, name="neterror-autologin").start()
+            return
         self.login_screen()
+
+    def _auto_login(self):
+        """Silent resume via saved token (same IP). Falls back to the
+        password form when there is no usable remembered session."""
+        try:
+            res = self.api.token_login()
+        except Exception:  # noqa: BLE001 - fall back to password form
+            res = {"ok": False}
+        if res.get("ok"):
+            sync = self.api.download_server_data()
+            self.after(0, lambda: self.main_screen(sync))
+            self.after(0, lambda: self.toast("✅ Вход без пароля — сохранённая сессия (IP совпал)", OK))
+            return
+        notice = ""
+        if res.get("code") == "ip_changed":
+            notice = "⚠️ Заметил другой IP-адрес — для безопасности введи пароль заново."
+        self.after(0, lambda: self.login_screen(notice))
 
     def _on_boot_error(self, message: str):
         self._boot_done = True
@@ -231,14 +257,14 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # LOGIN
     # ------------------------------------------------------------------
-    def login_screen(self):
+    def login_screen(self, notice: str = ""):
         self._clear()
         frame = ctk.CTkFrame(self, fg_color=CARD, corner_radius=22, border_width=1, border_color="#263554")
         frame.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.42, relheight=0.66)
 
         ctk.CTkLabel(frame, text="✦  net_error_bot", font=("Segoe UI Bold", 32), text_color=ACCENT).pack(pady=(34, 4))
-        ctk.CTkLabel(frame, text="Защищённый доступ · привязка к железу (HWID)",
-                     font=("Segoe UI", 13), text_color=MUTED).pack(pady=(0, 24))
+        ctk.CTkLabel(frame, text="Защищённый доступ · привязка к железу (HWID)\nПароль спрашиваем один раз: с этого же IP дальше пускаем без пароля, с другого IP — снова пароль.",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(pady=(0, 24))
 
         self.e_login = ctk.CTkEntry(frame, placeholder_text="Логин", height=44, corner_radius=10)
         self.e_login.insert(0, "JefwixSS")
@@ -267,6 +293,8 @@ class App(ctk.CTk):
         btn = ctk.CTkButton(frame, text="ВОЙТИ В ПАНЕЛЬ", height=46, corner_radius=12, command=self.do_login)
         style_button(btn, primary=True)
         btn.pack(fill="x", padx=44, pady=(12, 24))
+        if notice:
+            self.lbl_login_status.configure(text=notice, text_color=ACCENT)
         self.e_login.focus()
 
     def toggle_password_visibility(self):

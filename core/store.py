@@ -13,12 +13,26 @@ import aiosqlite
 
 from config import DB_PATH
 from core.security import (
+    TOKEN_TTL,
     hash_password,
     make_token,
     normalize_hwid,
     verify_password,
     verify_token,
 )
+
+
+def normalize_ip(ip: str) -> str:
+    """Canonical form for session IP binding: all loopback spellings collapse
+    to 'local' (the embedded exe server always sees 127.0.0.1/::1)."""
+    ip = (ip or "").strip().lower()
+    if ip.startswith("::ffff:"):
+        ip = ip[len("::ffff:"):]
+    if ":" in ip and ip.count(":") == 1 and ip.rsplit(":", 1)[1].isdigit():
+        ip = ip.rsplit(":", 1)[0]  # strip port
+    if ip in ("127.0.0.1", "::1", "localhost", ""):
+        return "local" if ip else ""
+    return ip
 
 FEATURES = [
     "web_panel", "ai_chat", "ai_undo", "ai_message",
@@ -104,6 +118,13 @@ async def init_store() -> None:
         CREATE INDEX IF NOT EXISTS idx_ai_actions_created ON ai_actions(id DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(id DESC);
         """)
+        # Migration: remember-me sessions bind to the login IP (older builds
+        # created auth_tokens without the ip column).
+        cur = await db.execute("PRAGMA table_info(auth_tokens)")
+        cols = {r[1] for r in await cur.fetchall()}
+        if "ip" not in cols:
+            await db.execute("ALTER TABLE auth_tokens ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
+            await db.commit()
         # Migration: installs from earlier builds seeded the founder as plain
         # "founder" — rename that account to FOUNDER_LOGIN (password/HWID kept).
         await db.execute(
@@ -170,8 +191,10 @@ async def effective_permissions(user: dict) -> dict[str, bool]:
     return perms
 
 
-async def authenticate(login: str, password: str, hwid: str, bind_hwid: bool = False) -> dict | None:
-    """Validate credentials + hardware whitelist, return signed license token."""
+async def authenticate(login: str, password: str, hwid: str, bind_hwid: bool = False, ip: str = "") -> dict | None:
+    """Validate credentials + hardware whitelist, return signed license token.
+    The login IP is bound into the session row: a later password-less resume
+    (authenticate_token) is only accepted from that same IP."""
     user = await get_user_by_login(login)
     if not user or not user["enabled"]:
         return None
@@ -205,15 +228,70 @@ async def authenticate(login: str, password: str, hwid: str, bind_hwid: bool = F
             return None
 
     token = make_token(user["id"], hwid)
+    ip_norm = normalize_ip(ip)
     async with conn() as db:
         await db.execute(
-            "INSERT INTO auth_tokens (token_hash, user_id, hwid, created_at, expires_at) VALUES (?,?,?,?,?)",
-            (hashlib.sha256(token.encode()).hexdigest(), user["id"], hwid, int(time.time()), int(time.time()) + 60 * 60 * 24 * 7),
+            "INSERT INTO auth_tokens (token_hash, user_id, hwid, created_at, expires_at, ip) VALUES (?,?,?,?,?,?)",
+            (hashlib.sha256(token.encode()).hexdigest(), user["id"], hwid, int(time.time()), int(time.time()) + TOKEN_TTL, ip_norm),
         )
         await db.execute("UPDATE panel_users SET last_login=CURRENT_TIMESTAMP WHERE id=?", (user["id"],))
         await db.commit()
-    await audit(user["id"], "login", f"Вход с {hwid}")
+    await audit(user["id"], "login", f"Вход с {hwid}, IP {ip_norm or '?'}")
     return {"token": token, "user": user_public(user), "permissions": await effective_permissions(user)}
+
+
+async def authenticate_token(token: str, hwid: str, ip: str = "") -> dict:
+    """Password-less resume of a remembered session ("remember me").
+
+    Accepted ONLY from the same IP the password login happened on. On a
+    different IP the saved token is burned and the caller must ask for the
+    password again. On success the token is rotated (old one deleted, fresh
+    30-day token issued) so a leaked old token stops working immediately.
+    Legacy tokens without a bound IP get pinned to the current IP on first
+    resume.
+    """
+    invalid = {"ok": False, "code": "invalid", "error": "Сохранённый вход истёк — введи пароль заново"}
+    payload = verify_token(token or "")
+    if not payload:
+        return invalid
+    user = await get_user(int(payload["uid"]))
+    if not user or not user["enabled"]:
+        return invalid
+    if normalize_hwid(payload.get("hwid", "")) != normalize_hwid(hwid):
+        return invalid
+    token_hash = hashlib.sha256((token or "").encode()).hexdigest()
+    async with conn() as db:
+        cur = await db.execute("SELECT expires_at, ip FROM auth_tokens WHERE token_hash=?", (token_hash,))
+        row = await cur.fetchone()
+        if not row:
+            return invalid
+        if row["expires_at"] < int(time.time()):
+            await db.execute("DELETE FROM auth_tokens WHERE token_hash=?", (token_hash,))
+            await db.commit()
+            return invalid
+        stored_ip = normalize_ip(row["ip"] or "")
+        current_ip = normalize_ip(ip)
+        if stored_ip and current_ip and stored_ip != current_ip:
+            await db.execute("DELETE FROM auth_tokens WHERE token_hash=?", (token_hash,))
+            await db.commit()
+            await audit(user["id"], "ip_changed", f"Попытка входа по сохранённому токену с чужого IP {current_ip} (сессия была на {stored_ip}) — токен отозван")
+            return {"ok": False, "code": "ip_changed",
+                    "error": "IP-адрес изменился — сохранённый вход отключён, введи пароль"}
+        if not stored_ip and current_ip:
+            await db.execute("UPDATE auth_tokens SET ip=? WHERE token_hash=?", (current_ip, token_hash))
+        # Rotate: burn the presented token, issue a fresh 30-day one.
+        await db.execute("DELETE FROM auth_tokens WHERE token_hash=?", (token_hash,))
+        new_token = make_token(user["id"], normalize_hwid(payload.get("hwid", "")))
+        await db.execute(
+            "INSERT INTO auth_tokens (token_hash, user_id, hwid, created_at, expires_at, ip) VALUES (?,?,?,?,?,?)",
+            (hashlib.sha256(new_token.encode()).hexdigest(), user["id"],
+             normalize_hwid(payload.get("hwid", "")), int(time.time()),
+             int(time.time()) + TOKEN_TTL, current_ip or stored_ip),
+        )
+        await db.commit()
+    await audit(user["id"], "token_login", f"Вход по сохранённому токену, IP {current_ip or stored_ip or '?'}")
+    return {"ok": True, "token": new_token, "user": user_public(user),
+            "permissions": await effective_permissions(user)}
 
 
 def user_public(user: dict) -> dict:
@@ -248,6 +326,18 @@ async def resolve_token(token: str, hwid: str) -> tuple[dict, dict] | None:
         if not row or row["expires_at"] < int(time.time()):
             return None
     return user, await effective_permissions(user)
+
+
+async def revoke_other_tokens(user_id: int, keep_token: str) -> None:
+    """Kill every remembered session of this user except the current one
+    (used on password change)."""
+    keep_hash = hashlib.sha256((keep_token or "").encode()).hexdigest()
+    async with conn() as db:
+        await db.execute(
+            "DELETE FROM auth_tokens WHERE user_id=? AND token_hash<>?",
+            (user_id, keep_hash),
+        )
+        await db.commit()
 
 
 async def revoke_token(token: str) -> None:

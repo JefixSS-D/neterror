@@ -61,14 +61,15 @@ jobs:
         if: steps.verify.outcome == 'success' && steps.build_console.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.8
-          name: net_error_bot v1.0.8
+          tag_name: v1.0.9
+          name: net_error_bot v1.0.9
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.8 — всё в одном .exe (без VPS и без домена)
+            net_error_bot v1.0.9 — всё в одном .exe (без VPS и без домена)
+            НОВОЕ: запоминание входа — пароль вводится один раз; с того же IP exe входит сам без пароля, с другого IP пароль спрашивается снова.
             НОВОЕ: обновление теперь заменяет exe на месте и перезапускается само (GitHub сам не открывается, когда обновления нет).
             Вкладки в exe: 📱 TG-аккаунты (QR + телефон), 🔥 Прогрев, 📣 Рассылка, 🔎 Парсинг и чаты, 👑 Юзеры и права, 🤖 TG-бот, 📝 Промпт ИИ, ⚙️ Cloudflare / TG.
             Перед запуском закройте старые процессы net_error_bot.exe в Диспетчер задач и кликайте ОДИН раз

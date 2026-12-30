@@ -24,7 +24,7 @@ from core.default_prompt import DEFAULT_SYSTEM_PROMPT
 from core.security import get_hwid
 from core.updater import check_update
 
-OPEN_PATHS = {"/health", "/api/version", "/api/auth/login", "/login", "/static"}
+OPEN_PATHS = {"/health", "/api/version", "/api/auth/login", "/api/auth/token-login", "/login", "/static"}
 
 
 def _token_from_request(request: Request) -> str:
@@ -38,6 +38,18 @@ def _token_from_request(request: Request) -> str:
 
 def _hwid_from_request(request: Request) -> str:
     return request.headers.get("X-HWID") or request.cookies.get("ne_hwid") or get_hwid()
+
+
+def _client_ip(request: Request) -> str:
+    """Client IP for session binding. Behind a proxy/tunnel the first
+    X-Forwarded-For hop is the real client; direct connections use the
+    socket peer (127.0.0.1 for the embedded exe server)."""
+    fwd = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    if request.client and request.client.host:
+        return request.client.host
+    return ""
 
 
 @app.middleware("http")
@@ -114,12 +126,29 @@ async def api_login(request: Request):
     res = await store.authenticate(
         str(data.get("login", "")), str(data.get("password", "")),
         str(data.get("hwid") or get_hwid()), bool(data.get("bind_hwid", False)),
+        ip=_client_ip(request),
     )
     if not res:
         return JSONResponse({"ok": False, "error": "Неверный логин/пароль или HWID не в базе"}, status_code=401)
     resp = JSONResponse({"ok": True, **res})
-    resp.set_cookie("ne_token", res["token"], httponly=True, samesite="lax")
-    resp.set_cookie("ne_hwid", res["user"]["hwid"], httponly=True, samesite="lax")
+    resp.set_cookie("ne_token", res["token"], httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
+    resp.set_cookie("ne_hwid", res["user"]["hwid"], httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
+    return resp
+
+
+@app.post("/api/auth/token-login")
+async def api_token_login(request: Request):
+    """Password-less resume of a remembered session. Succeeds only from the
+    same IP as the original password login; issues a rotated fresh token."""
+    data = await request.json()
+    token = str(data.get("token") or _token_from_request(request) or "")
+    hwid = str(data.get("hwid") or _hwid_from_request(request) or "")
+    res = await store.authenticate_token(token, hwid, ip=_client_ip(request))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=401)
+    resp = JSONResponse(res)
+    resp.set_cookie("ne_token", res["token"], httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
+    resp.set_cookie("ne_hwid", res["user"]["hwid"], httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
     return resp
 
 
@@ -247,6 +276,8 @@ async def api_change_password(request: Request):
     if not verify_password(old, user["password_hash"]) or len(new) < 8:
         return {"ok": False, "error": "Старый пароль неверен или новый короче 8 символов"}
     await store.set_password(user["id"], new, must_change=False)
+    # Remembered sessions on other devices/IPs die; this session keeps working.
+    await store.revoke_other_tokens(user["id"], _token_from_request(request))
     await store.audit(user["id"], "change_password", "Пароль изменён")
     return {"ok": True, "reply": "✅ Пароль изменён"}
 

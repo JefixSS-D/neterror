@@ -1,7 +1,14 @@
-"""Desktop client API wrapper. Token lives in memory only; no secrets on disk."""
+"""Desktop client API wrapper.
+
+The session token (no password!) is remembered on disk in AppData
+(client_auth.json) so the exe can log in silently on the next start.
+The server only accepts that resume from the same IP as the password
+login; from another IP it burns the token and asks for the password.
+"""
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +17,7 @@ from pathlib import Path
 
 import httpx
 
+from core import paths as _paths
 from core.paths import is_frozen
 from core.security import get_hwid, normalize_hwid
 from client.server_url import SERVER_URL as _BUILTIN_URL
@@ -46,6 +54,10 @@ def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
     return bat
 
 
+def _session_file() -> Path:
+    return Path(_paths.DATA_DIR) / "client_auth.json"
+
+
 class ClientAPI:
     def __init__(self, server: str = SERVER_URL):
         self.server = server.rstrip("/")
@@ -67,6 +79,57 @@ class ClientAPI:
         except Exception as e:
             return {"ok": False, "error": f"Нет связи с сервером: {str(e)[:120]}"}
 
+    # --- remembered session (silent re-login without password) ---
+    def save_session(self) -> None:
+        if not (self.token and self.user):
+            return
+        try:
+            _session_file().parent.mkdir(parents=True, exist_ok=True)
+            _session_file().write_text(json.dumps({
+                "login": self.user.get("login", ""),
+                "token": self.token,
+                "server": self.server,
+                "hwid": self.hwid,
+            }), encoding="utf-8")
+        except Exception:
+            pass  # remembering is best-effort; password login still works
+
+    def load_session(self) -> dict:
+        try:
+            data = json.loads(_session_file().read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def clear_session(self) -> None:
+        try:
+            _session_file().unlink(missing_ok=True)  # type: ignore[call-arg]
+        except Exception:
+            pass
+
+    def token_login(self) -> dict:
+        """Resume the saved session without asking for the password.
+
+        The server accepts it only from the same IP as the password login
+        and returns a ROTATED token, which we persist. From another IP the
+        server burns the token (code 'ip_changed') — the caller must then
+        show the password form."""
+        sess = self.load_session()
+        saved_server = (sess.get("server") or "").rstrip("/")
+        if not sess.get("token") or (saved_server and saved_server != self.server):
+            return {"ok": False, "code": "no_session", "error": "Нет сохранённого входа"}
+        res = self._req("POST", "/api/auth/token-login", json={
+            "token": sess["token"], "hwid": self.hwid,
+        })
+        if res.get("ok") and res.get("token"):
+            self.token = res["token"]
+            self.user = res.get("user") or {}
+            self.permissions = res.get("permissions") or {}
+            self.save_session()
+        elif res.get("code") in ("ip_changed", "invalid"):
+            self.clear_session()
+        return res
+
     def login(self, login: str, password: str, bind_hwid: bool = True) -> dict:
         # bind_hwid=True is safe: the server only honors it for the founder
         # account (first-login hardware binding); regular users must be
@@ -78,9 +141,11 @@ class ClientAPI:
             self.token = res["token"]
             self.user = res["user"]
             self.permissions = res["permissions"]
+            self.save_session()
         return res
 
     def logout(self):
+        self.clear_session()
         self._req("POST", "/api/auth/logout")
         self.token = ""
         self.user = {}

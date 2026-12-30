@@ -22,7 +22,7 @@ from pathlib import Path
 from core.paths import DATA_DIR, SECRET_FILE
 
 PBKDF2_ITERATIONS = 210_000
-TOKEN_TTL = 60 * 60 * 24 * 7  # 7 days
+TOKEN_TTL = 60 * 60 * 24 * 30  # 30 days — "remember me" resume window
 _DB = re.compile(r"[^a-f0-9]", re.I)
 
 
