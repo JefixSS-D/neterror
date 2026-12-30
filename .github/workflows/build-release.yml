@@ -43,16 +43,16 @@ jobs:
         if: steps.build.outcome == 'success' && steps.build_console.outcome == 'success' && steps.verify.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: net_error_bot v1.0.2
+          tag_name: v1.0.3
+          name: net_error_bot v1.0.3
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.2 — всё в одном .exe (без VPS и без домена)
-            ИСПРАВЛЕНО vs v1.0.1: тихий запуск без окна. Теперь окно сразу показывает старт сервера,
-            ошибки запуска пишутся в %LOCALAPPDATA%\net_error_bot\startup.log и показываются на экране.
+            net_error_bot v1.0.3 — всё в одном .exe (без VPS и без домена)
+            ИСПРАВЛЕНО vs v1.0.2: сервер при старте больше не ждёт проверку обновлений в сети (эта сетевая проверка могла висеть минутами на медленной сети).
+            Экран теперь показывает живой этап загрузки и прошедшие секунды, ошибки пишутся в %LOCALAPPDATA%\net_error_bot\startup.log и показываются на экране.
             Перед запуском закройте старые процессы net_error_bot.exe в Диспетчер задач и кликайте ОДИН раз
             (первый запуск распаковывает exe и стартует сервер — до 20–30 секунд).
             - net_error_bot.exe — обычная оконная версия

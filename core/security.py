@@ -6,6 +6,7 @@ the environment or from a server-local file (outside git).
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -78,8 +79,9 @@ def raw_hardware_fingerprint() -> str:
     return "|".join(p for p in parts if p)
 
 
+@functools.lru_cache(maxsize=1)
 def get_hwid() -> str:
-    """Stable hardware ID: HWID-<32 hex chars>."""
+    """Stable hardware ID: HWID-<32 hex chars> (cached: spawns PowerShell once)."""
     raw = raw_hardware_fingerprint()
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
     return f"HWID-{digest.upper()}"

@@ -36,16 +36,50 @@ def log_startup(message: str) -> None:
         pass
 
 
-def start_local_server(port: int = 8765) -> str:
+def _healthy(url: str, timeout: float = 1.0) -> bool:
+    try:
+        return httpx.get(url + "/health", timeout=timeout).status_code == 200
+    except Exception:
+        return False
+
+
+def start_local_server(port: int = 8765, progress=None) -> str:
     """Start uvicorn with the full API/panel/bot in a background thread.
 
     Never fails silently: the server thread's exception is captured, written
-    to startup.log, and re-raised here with the original cause.
+    to startup.log, and re-raised here with the original cause. ``progress``
+    (optional callable taking a stage string) drives the GUI splash label.
     """
-    log_startup(f"starting local server on 127.0.0.1:{port} ...")
+
+    def stage(text: str) -> None:
+        log_startup(text)
+        if progress is not None:
+            try:
+                progress(text)
+            except Exception:
+                pass
+
+    url = f"http://127.0.0.1:{port}"
+    stage(f"Проверка: нет ли уже запущенного сервера на {port}…")
+    if _healthy(url):
+        stage("Нашёл уже запущенный сервер — использую его")
+        return url
+
+    stage("Инициализация базы данных…")
+    try:
+        import asyncio
+
+        from core import store
+
+        asyncio.run(store.init_store())
+        stage("База данных готова. Загрузка серверных модулей…")
+    except Exception as exc:  # noqa: BLE001 - surfaced below with traceback in log
+        log_startup("DB init failed:\n" + traceback.format_exc())
+        raise RuntimeError(f"Не удалось инициализировать базу данных: {exc!r}. Детали: {STARTUP_LOG}") from exc
+
     from core.api import app
 
-    log_startup("core.api imported OK")
+    stage("Серверные модули загружены. Запуск потока сервера…")
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
     errors: list[BaseException] = []
@@ -60,20 +94,22 @@ def start_local_server(port: int = 8765) -> str:
     thread = threading.Thread(target=runner, daemon=True, name="neterror-local-server")
     thread.start()
 
-    url = f"http://127.0.0.1:{port}"
-    for _ in range(160):
-        try:
-            if httpx.get(url + "/health", timeout=0.5).status_code == 200:
-                log_startup(f"local server healthy: {url}")
-                return url
-        except Exception:
-            pass
+    stage("Сервер запущен, жду ответ…")
+    deadline = time.time() + 45
+    last_report = 0.0
+    while time.time() < deadline:
+        if _healthy(url, timeout=1.0):
+            stage("Сервер готов")
+            return url
         if errors:
             raise RuntimeError(f"Встроенный сервер упал при старте: {errors[0]!r}. Детали: {STARTUP_LOG}")
         if not thread.is_alive():
             raise RuntimeError(f"Локальный сервер остановился при старте. Детали: {STARTUP_LOG}")
-        time.sleep(0.25)
-    raise RuntimeError(f"Локальный сервер не ответил за 40 секунд. Детали: {STARTUP_LOG}")
+        if time.time() - last_report >= 5:
+            last_report = time.time()
+            stage(f"Сервер запущен, жду ответ… поток жив: {thread.is_alive()}")
+        time.sleep(0.2)
+    raise RuntimeError(f"Локальный сервер не ответил за 45 секунд. Детали: {STARTUP_LOG}")
 
 
 def ensure_cloudflared() -> Path | None:

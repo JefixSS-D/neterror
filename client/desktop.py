@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -63,21 +64,42 @@ class App(ctk.CTk):
         # Show the window FIRST, then start the embedded server in a background
         # thread. Starting it synchronously here meant a slow/failed start left
         # the user staring at nothing (windowed exe + SystemExit = silent exit).
+        self._boot_stage = "Подготовка…"
+        self._boot_started = time.time()
+        self._boot_done = False
         self.lbl_startup = ctk.CTkLabel(
             self,
-            text="⏳ Запускаю встроенный сервер…\nПервый запуск может занять до 20–30 секунд, не кликай несколько раз подряд.",
+            text="⏳ Запускаю встроенный сервер…\nПервый запуск может занять до 30 секунд, не кликай несколько раз подряд.",
             font=("Segoe UI", 16), text_color=ACCENT,
         )
         self.lbl_startup.pack(expand=True)
         self.update_idletasks()
         self.update()
+        self.after(1000, self._boot_tick)
         threading.Thread(target=self._boot, daemon=True, name="neterror-boot").start()
+
+    def _refresh_splash(self):
+        elapsed = int(time.time() - self._boot_started)
+        self.lbl_startup.configure(
+            text=f"⏳ {self._boot_stage}\nПрошло уже {elapsed} с — не кликай несколько раз подряд."
+        )
+
+    def _boot_tick(self):
+        if self._boot_done:
+            return
+        self._refresh_splash()
+        self.after(1000, self._boot_tick)
 
     def _boot(self):
         """Background startup: embedded server + API client, then show login."""
+        def progress(text: str):
+            self._boot_stage = text
+            self.after(0, self._refresh_splash)
+
         try:
             from client.local_server import log_startup, start_local_server
-            local_url = start_local_server(8765)
+            local_url = start_local_server(8765, progress=progress)
+            progress("Определяю HWID этого компьютера…")
             api = ClientAPI(local_url)
             log_startup(f"GUI boot OK, server={local_url}, hwid={api.hwid}")
         except Exception as e:  # noqa: BLE001 - surfaced in the UI + log
@@ -91,10 +113,12 @@ class App(ctk.CTk):
         self.after(0, lambda: self._on_boot_ready(api))
 
     def _on_boot_ready(self, api):
+        self._boot_done = True
         self.api = api
         self.login_screen()
 
     def _on_boot_error(self, message: str):
+        self._boot_done = True
         from tkinter import messagebox
 
         from core.paths import DATA_DIR

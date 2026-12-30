@@ -4,6 +4,7 @@ Imported by server.py; attaches routes and middleware to app.app.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -72,9 +73,18 @@ async def core_startup():
     await store.init_store()
     if not await store.get_setting("ai_system_prompt"):
         await store.set_setting("ai_system_prompt", DEFAULT_SYSTEM_PROMPT)
-    update = await check_update()
-    if update.get("update_available"):
-        print(f"[update] Доступна версия {update['latest']} (текущая {update['current']})")
+
+    async def _bg_update_check():
+        # NEVER block lifespan startup on a network call: on slow/blocked
+        # networks this made the embedded server look frozen for minutes.
+        try:
+            update = await check_update()
+            if update.get("update_available"):
+                print(f"[update] Доступна версия {update['latest']} (текущая {update['current']})")
+        except Exception:
+            pass
+
+    asyncio.create_task(_bg_update_check())
     token = os.environ.get("BOT_TOKEN", "") or await store.get_setting("bot_token")
     if token:
         from core.bot_manager import restart_bot, start_watchdog
