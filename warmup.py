@@ -355,7 +355,8 @@ async def action_inter_account(client, account_id, api_id, api_hash, me=None):
         if not peers:
             return False
         peer_id, peer_session, peer_phone = random.choice(peers)
-        peer_client = TelegramClient(resolve_session_path(peer_session), api_id, api_hash)
+        from core import proxies as _proxies
+        peer_client = TelegramClient(resolve_session_path(peer_session), api_id, api_hash, **await _proxies.client_kwargs_for_account(peer_id))
         await asyncio.wait_for(peer_client.connect(), timeout=30)
         if not await peer_client.is_user_authorized():
             return False
@@ -532,7 +533,8 @@ async def warmup_account(account_id):
         print(f"[warmup] аккаунт {account_id}, день {day} ({plan['name']}), лимит: {limit}")
         await db.log_warmup(account_id, "start", f"day={day} plan={plan['name']} limit={limit}", "ok")
 
-        client = TelegramClient(session_path, api_id, api_hash)
+        from core import proxies as _proxies
+        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(account_id))
         await asyncio.wait_for(client.connect(), timeout=30)
         if not await client.is_user_authorized():
             await db.log_warmup(account_id, "login", "—", "error", "session not authorized")

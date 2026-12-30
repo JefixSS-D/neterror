@@ -1325,7 +1325,7 @@ class App(ctk.CTk):
         subrow = ctk.CTkFrame(f, fg_color="transparent")
         subrow.pack(fill="x", padx=22, pady=(0, 8))
         self._acc_sub_btns: dict = {}
-        for sub, label in (("accounts", "Для переписки"), ("ai", "💬 ИИ-переписка")):
+        for sub, label in (("accounts", "Для переписки"), ("ai", "💬 ИИ-переписка"), ("proxy", "🌐 Прокси")):
             b = ctk.CTkButton(subrow, text=label, width=190, height=36, corner_radius=9,
                               command=lambda s=sub: self._acc_set_sub(s))
             style_button(b)
@@ -1353,6 +1353,8 @@ class App(ctk.CTk):
             self._acc_render_sub()
         elif getattr(self, "_acc_sub", "accounts") == "ai":
             self._aichat_load_accounts()
+        elif getattr(self, "_acc_sub", "accounts") == "proxy":
+            self._px_refresh()
         else:
             self._acc_refresh_accounts()
 
@@ -1367,6 +1369,14 @@ class App(ctk.CTk):
             self.content = box
             try:
                 self.tab_aichat()
+            finally:
+                self.content = orig_content
+        elif self._acc_sub == "proxy":
+            scroll = ctk.CTkScrollableFrame(box, fg_color="transparent")
+            scroll.pack(fill="both", expand=True)
+            self.content = scroll
+            try:
+                self._acc_build_proxy_body()
             finally:
                 self.content = orig_content
         else:
@@ -1413,6 +1423,205 @@ class App(ctk.CTk):
 
         self._acc_refresh_accounts()
 
+    def _acc_proxy_dialog(self, account_id: int, phone=None):
+        try:
+            res = self.api.proxies_list()
+            proxies = res.get("proxies") or []
+        except Exception as e:
+            self.toast(f"Не загрузились прокси: {e}", BAD)
+            return
+        win = ctk.CTkToplevel(self)
+        win.title(f"🌐 Прокси аккаунта {phone or account_id}")
+        win.geometry("500x460")
+        try:
+            win.configure(fg_color=BG)
+        except Exception:
+            pass
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=18, pady=14)
+        ctk.CTkLabel(body, text="🌐 Прокси аккаунта", font=("Segoe UI Bold", 17), text_color=TEXT).pack(anchor="w")
+        ctk.CTkLabel(body, text=f"Аккаунт {phone or account_id} будет ходить в Telegram через выбранный прокси — у каждого аккаунта свой IP.\nПрокси добавляются в «📱 TG Аккаунты» → под-вкладка «🌐 Прокси».",
+                     font=("Segoe UI", 12), text_color=MUTED, justify="left").pack(anchor="w", pady=(4, 10))
+        none_label = "— без прокси (прямой IP) —"
+        self._pxdlg_map = {none_label: 0}
+        values = [none_label]
+        current_pid = 0
+        for px in proxies:
+            proto = "MTProto" if str(px.get("protocol") or "").startswith("mt") else "SOCKS5"
+            lab = f"{proto} {px.get('host')}:{px.get('port')} [{px.get('status') or '?'}]"
+            if px.get("account_id") and int(px["account_id"]) not in (0, account_id):
+                lab += " · занят"
+            values.append(lab)
+            self._pxdlg_map[lab] = int(px["id"])
+            if px.get("account_id") and int(px["account_id"]) == account_id:
+                current_pid = int(px["id"])
+        menu = ctk.CTkOptionMenu(body, values=values, height=42, corner_radius=10)
+        menu.pack(fill="x")
+        for lab, pid in self._pxdlg_map.items():
+            if pid == current_pid:
+                menu.set(lab)
+                break
+
+        def do_assign():
+            pid = self._pxdlg_map.get(menu.get(), 0)
+
+            def work():
+                r = self.api.proxy_assign(pid, account_id)
+                self.after(0, lambda: (self.toast(r.get("reply") or r.get("error", ""), OK if r.get("ok") else BAD),
+                                       self._acc_refresh_accounts()))
+            threading.Thread(target=work, daemon=True).start()
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        b = ctk.CTkButton(body, text="✅ Назначить прокси", height=44, corner_radius=10, command=do_assign)
+        style_button(b, primary=True)
+        b.pack(fill="x", pady=(16, 6))
+        b2 = ctk.CTkButton(body, text="✖ Закрыть", height=38, corner_radius=10, command=win.destroy)
+        style_button(b2)
+        b2.pack(fill="x")
+
+    def _acc_build_proxy_body(self):
+        f = self.content
+        ctk.CTkLabel(f, text="🌐 Прокси на каждый аккаунт — свой IP: MTProto (секрет из ссылки t.me/proxy) или SOCKS5. Добавляй вручную или парсь сайты со списками.",
+                     font=("Segoe UI", 12), text_color=MUTED, wraplength=900, justify="left").pack(anchor="w", padx=22, pady=(6, 0))
+        form = ctk.CTkFrame(f, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
+        form.pack(fill="x", padx=22, pady=(12, 6))
+        ctk.CTkLabel(form, text="➕ Добавить вручную", font=("Segoe UI Bold", 14), text_color=TEXT).pack(anchor="w", padx=16, pady=(12, 6))
+        row1 = ctk.CTkFrame(form, fg_color="transparent")
+        row1.pack(fill="x", padx=16, pady=(0, 6))
+        self.px_proto_menu = ctk.CTkOptionMenu(row1, values=["MTProto", "SOCKS5"], width=150, height=38, corner_radius=9)
+        self.px_proto_menu.pack(side="left", padx=(0, 8))
+        self.e_px_host = ctk.CTkEntry(row1, placeholder_text="Хост / IP, напр. 1.2.3.4", height=38, corner_radius=9)
+        enable_paste(self.e_px_host)
+        self.e_px_host.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.e_px_port = ctk.CTkEntry(row1, placeholder_text="Порт", width=110, height=38, corner_radius=9)
+        enable_paste(self.e_px_port)
+        self.e_px_port.pack(side="left")
+        row2 = ctk.CTkFrame(form, fg_color="transparent")
+        row2.pack(fill="x", padx=16, pady=(0, 8))
+        self.e_px_secret = ctk.CTkEntry(row2, placeholder_text="Секрет MTProto (для SOCKS5 — логин)", height=38, corner_radius=9)
+        enable_paste(self.e_px_secret)
+        self.e_px_secret.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.e_px_pass = ctk.CTkEntry(row2, placeholder_text="Пароль (только SOCKS5)", height=38, corner_radius=9)
+        enable_paste(self.e_px_pass)
+        self.e_px_pass.pack(side="left", fill="x", expand=True)
+        b_add = ctk.CTkButton(form, text="➕ Добавить прокси", height=40, corner_radius=10, command=self._px_add)
+        style_button(b_add, primary=True)
+        b_add.pack(fill="x", padx=16, pady=(2, 14))
+
+        srow = ctk.CTkFrame(f, fg_color="transparent")
+        srow.pack(fill="x", padx=22, pady=(6, 4))
+        self.e_px_site = ctk.CTkEntry(srow, placeholder_text="Сайт со списком прокси (найдёт t.me/proxy, t.me/socks и host:port)", height=38, corner_radius=9)
+        enable_paste(self.e_px_site)
+        self.e_px_site.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b_parse = ctk.CTkButton(srow, text="🌐 Спарсить сайт", width=170, height=38, corner_radius=10, command=self._px_parse)
+        style_button(b_parse)
+        b_parse.pack(side="left")
+        brow = ctk.CTkFrame(f, fg_color="transparent")
+        brow.pack(fill="x", padx=22, pady=(2, 6))
+        b_chk = ctk.CTkButton(brow, text="🔍 Проверить все прокси", width=230, height=36, corner_radius=10,
+                              command=lambda: self._px_check(None))
+        style_button(b_chk)
+        b_chk.pack(side="left")
+        ctk.CTkLabel(brow, text="Назначаются кнопкой 🌐 у аккаунта во вкладке «Для переписки».",
+                     font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
+        self.px_list_frame = ctk.CTkFrame(f, fg_color="transparent")
+        self.px_list_frame.pack(fill="both", expand=True, padx=22, pady=4)
+        self._px_refresh()
+
+    def _px_refresh(self):
+        def work():
+            res = self.api.proxies_list()
+            self.after(0, lambda: self._px_render(res.get("proxies") or []))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _px_render(self, proxies: list):
+        box = getattr(self, "px_list_frame", None)
+        if box is None:
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        if not proxies:
+            ctk.CTkLabel(box, text="Прокси пока нет — добавь вручную выше или спарсь сайт со списком.",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", pady=6)
+            return
+        for px in proxies:
+            row = ctk.CTkFrame(box, fg_color=CARD2, corner_radius=10)
+            row.pack(fill="x", pady=3)
+            status = str(px.get("status") or "unknown")
+            dot, dcol = {"alive": ("●", OK), "dead": ("●", BAD)}.get(status, ("●", MUTED))
+            proto = "MTProto" if str(px.get("protocol") or "").startswith("mt") else "SOCKS5"
+            who = f"→ {px.get('account_phone')}" if px.get("account_phone") else "свободен"
+            lat = f" · {px.get('latency_ms')} мс" if px.get("latency_ms") else ""
+            main = f"{proto} {px.get('host')}:{px.get('port')}"
+            sub = f"{status}{lat} · {who} · #{px.get('id')}"
+            ctk.CTkLabel(row, text=dot, font=("Segoe UI", 14), text_color=dcol).pack(side="left", padx=(12, 4), pady=8)
+            ctk.CTkLabel(row, text=f"{main}\n{sub}", font=("Segoe UI", 12), text_color=TEXT, anchor="w").pack(side="left", fill="x", expand=True)
+            b_chk = ctk.CTkButton(row, text="🔍", width=42, height=32, corner_radius=8,
+                                  command=lambda pid=int(px["id"]): self._px_check(pid))
+            style_button(b_chk)
+            b_chk.pack(side="right", padx=(4, 10))
+            b_del = ctk.CTkButton(row, text="🗑", width=42, height=32, corner_radius=8,
+                                  command=lambda pid=int(px["id"]): self._px_delete(pid))
+            style_button(b_del, danger=True)
+            b_del.pack(side="right")
+
+    def _px_add(self):
+        proto = "mtproto" if self.px_proto_menu.get() == "MTProto" else "socks5"
+        data = {
+            "protocol": proto,
+            "host": self.e_px_host.get().strip(),
+            "port": self.e_px_port.get().strip(),
+            "secret": self.e_px_secret.get().strip() if proto == "mtproto" else "",
+            "username": self.e_px_secret.get().strip() if proto != "mtproto" else "",
+            "password": self.e_px_pass.get().strip(),
+        }
+
+        def work():
+            res = self.api.proxy_add(data)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD)
+                if res.get("ok"):
+                    self.e_px_host.delete(0, "end")
+                    self.e_px_port.delete(0, "end")
+                    self.e_px_secret.delete(0, "end")
+                    self.e_px_pass.delete(0, "end")
+                    self._px_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _px_parse(self):
+        url = self.e_px_site.get().strip()
+        if not url:
+            self.toast("Впиши адрес сайта со списком прокси", BAD)
+            return
+        self.toast("🌐 Парсю сайт…", ACCENT)
+
+        def work():
+            res = self.api.proxy_parse_site(url)
+            self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
+                                   self._px_refresh()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _px_check(self, proxy_id):
+        self.toast("🔍 Проверяю прокси…", ACCENT)
+
+        def work():
+            res = self.api.proxy_check(proxy_id)
+            self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
+                                   self._px_refresh()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _px_delete(self, proxy_id: int):
+        def work():
+            res = self.api.proxy_delete(proxy_id)
+            self.after(0, lambda: (self.toast(res.get("reply") or "Удалено", OK if res.get("ok") else BAD),
+                                   self._px_refresh()))
+        threading.Thread(target=work, daemon=True).start()
+
     def _acc_refresh_accounts(self):
         def work():
             res = self.api.accounts()
@@ -1429,13 +1638,19 @@ class App(ctk.CTk):
         for acc in accounts:
             row = ctk.CTkFrame(self.acc_list_frame, fg_color=CARD2, corner_radius=10)
             row.pack(fill="x", pady=3)
+            _px = acc.get("proxy") or {}
+            _px_txt = f"{_px.get('protocol')} {_px.get('host')}:{_px.get('port')}" if _px else "без прокси"
             text = (f"📱 {acc.get('phone')} · {acc.get('status')} · спам: {acc.get('spam_status')} "
-                    f"· отправлено сегодня: {acc.get('sent_today')}")
+                    f"· отправлено сегодня: {acc.get('sent_today')} · 🌐 {_px_txt}")
             ctk.CTkLabel(row, text=text, font=("Segoe UI", 12), text_color=TEXT).pack(side="left", padx=12, pady=8)
             b_spam = ctk.CTkButton(row, text="🛡 Спам", width=76, height=30, corner_radius=8,
                                    command=lambda aid=acc["id"]: self._acc_spam(aid))
             style_button(b_spam)
             b_spam.pack(side="right", padx=(4, 10))
+            b_px = ctk.CTkButton(row, text="🌐", width=40, height=30, corner_radius=8,
+                                 command=lambda aid=acc["id"], ph=acc.get("phone"): self._acc_proxy_dialog(int(aid), ph))
+            style_button(b_px, primary=bool(_px))
+            b_px.pack(side="right")
             b_del = ctk.CTkButton(row, text="🗑", width=40, height=30, corner_radius=8,
                                   command=lambda aid=acc["id"]: self._acc_delete(aid))
             style_button(b_del, danger=True)
@@ -1721,11 +1936,27 @@ class App(ctk.CTk):
         self.e_camp_handler = ctk.CTkEntry(f, placeholder_text="Handler username, напр. @myhandler", height=38, corner_radius=9)
         enable_paste(self.e_camp_handler)
         self.e_camp_handler.pack(fill="x", padx=22, pady=4)
+        self.camp_translit_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(f, text="🌐 Транслит: отправлять тексты латиницей (обход фильтров)",
+                        variable=self.camp_translit_var, fg_color=ACCENT,
+                        font=("Segoe UI", 12), text_color=TEXT).pack(anchor="w", padx=22, pady=(2, 6))
+        ctk.CTkLabel(f, text="💾 Сохранившиеся тексты — кнопка «Вставить» добавит текст в кампанию:",
+                     font=("Segoe UI Semibold", 12), text_color=TEXT).pack(anchor="w", padx=22, pady=(6, 2))
+        self.camp_saved_box = ctk.CTkScrollableFrame(f, fg_color=CARD2, corner_radius=12, height=116)
+        self.camp_saved_box.pack(fill="x", padx=22, pady=(0, 4))
         self.camp_acc_frame = ctk.CTkFrame(f, fg_color="transparent")
         self.camp_acc_frame.pack(fill="x", padx=22, pady=6)
         self._camp_checks: dict[int, object] = {}
         self.txt_camp_texts = ctk.CTkTextbox(f, height=110, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 13))
         self.txt_camp_texts.pack(fill="x", padx=22, pady=4)
+        trow = ctk.CTkFrame(f, fg_color="transparent")
+        trow.pack(fill="x", padx=22, pady=(0, 2))
+        self.e_camp_test_target = ctk.CTkEntry(trow, placeholder_text="Тест: @твой_юзер или ID — пришлёт первый выбранный аккаунт", height=38, corner_radius=9)
+        enable_paste(self.e_camp_test_target)
+        self.e_camp_test_target.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b_test = ctk.CTkButton(trow, text="🧪 Отправить тест", width=180, height=38, corner_radius=10, command=self._camp_test_send)
+        style_button(b_test)
+        b_test.pack(side="left")
         b = ctk.CTkButton(f, text="🚀 Создать и запустить кампанию", height=42, corner_radius=10, command=self._camp_create)
         style_button(b, primary=True)
         b.pack(fill="x", padx=22, pady=8)
@@ -1751,6 +1982,7 @@ class App(ctk.CTk):
                                     fg_color=ACCENT).pack(anchor="w", pady=2)
             self.after(0, show)
         threading.Thread(target=load_accs, daemon=True).start()
+        self._camp_load_saved()
         self._camp_refresh_list()
 
     def _camp_refresh_list(self):
@@ -1801,9 +2033,77 @@ class App(ctk.CTk):
             return
 
         def work():
-            res = self.api.create_campaign(name, handler, ids, texts)
+            res = self.api.create_campaign(name, handler, ids, texts,
+                                           bool(getattr(self, "camp_translit_var", None) and self.camp_translit_var.get()))
             self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
                                    self._camp_refresh_list()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _camp_load_saved(self):
+        def work():
+            res = self.api.mail_texts()
+            templates = res.get("templates") or []
+            aichat = res.get("aichat") or []
+
+            def show():
+                box = getattr(self, "camp_saved_box", None)
+                if box is None:
+                    return
+                for w in box.winfo_children():
+                    w.destroy()
+                items = []
+                for t in templates:
+                    items.append((f"Шаблон #{t.get('id')}", str(t.get("text") or "")))
+                for a in aichat:
+                    who = a.get("phone") or f"акк #{a.get('account_id')}"
+                    extra = " 🖼" if a.get("image_name") else ""
+                    items.append((f"ИИ-переписка · {who}{extra}", str(a.get("text") or "")))
+                if not items:
+                    ctk.CTkLabel(box, text="Пока пусто: впиши текст в поле кампаний ниже или настрой «💬 ИИ-переписка» в «📱 TG Аккаунты» — сохранённый текст появится здесь.",
+                                 font=("Segoe UI", 12), text_color=MUTED, wraplength=860, justify="left").pack(anchor="w", padx=10, pady=8)
+                    return
+                for label, text in items:
+                    row = ctk.CTkFrame(box, fg_color="transparent")
+                    row.pack(fill="x", pady=2, padx=4)
+                    preview = text.replace("\n", " ")[:92]
+                    ctk.CTkLabel(row, text=f"{label}: {preview}", font=("Segoe UI", 12), text_color=TEXT, anchor="w").pack(side="left", fill="x", expand=True)
+                    b_ins = ctk.CTkButton(row, text="Вставить", width=96, height=30, corner_radius=8,
+                                          command=lambda t=text: self._camp_insert_saved(t))
+                    style_button(b_ins, primary=True)
+                    b_ins.pack(side="right")
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _camp_insert_saved(self, text: str):
+        handler = self.e_camp_handler.get().strip()
+        t = text.replace("__HANDLER__", handler) if handler else text
+        cur = self.txt_camp_texts.get("1.0", "end").strip()
+        new = f"{cur}\n\n{t.strip()}" if cur else t.strip()
+        self.txt_camp_texts.delete("1.0", "end")
+        self.txt_camp_texts.insert("1.0", new)
+        self.toast("✅ Текст вставлен в кампанию", OK)
+
+    def _camp_test_send(self):
+        target = self.e_camp_test_target.get().strip()
+        ids = [aid for aid, var in self._camp_checks.items() if var.get()]
+        raw = self.txt_camp_texts.get("1.0", "end").strip()
+        texts = [t.strip() for t in raw.split("\n\n") if t.strip()] or ([raw] if raw else [])
+        if not target:
+            self.toast("Впиши @username или ID — куда отправить тест (например, свой основной аккаунт)", BAD)
+            return
+        if not ids:
+            self.toast("Отметь хотя бы один аккаунт-отправитель", BAD)
+            return
+        if not texts:
+            self.toast("Добавь текст рассылки", BAD)
+            return
+        text = texts[0].replace("{handler}", self.e_camp_handler.get().strip())
+        translit_on = bool(self.camp_translit_var.get())
+        self.toast("🧪 Отправляю тест…", ACCENT)
+
+        def work():
+            res = self.api.campaign_test_send(ids[0], target, text, translit_on)
+            self.after(0, lambda: self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD))
         threading.Thread(target=work, daemon=True).start()
 
     def tab_parsing(self):
@@ -1867,78 +2167,88 @@ class App(ctk.CTk):
         scroll = ctk.CTkScrollableFrame(f, fg_color="transparent")
         scroll.pack(fill="both", expand=True, padx=8, pady=8)
 
-        ctk.CTkLabel(scroll, text="💬 ИИ-переписка аккаунта", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=16, pady=(14, 6))
-        ctk.CTkLabel(scroll, text="Настройки на каждый аккаунт: текст, который ИИ отправит людям (можно вместе с картинкой), обработчик @… и промпт, по которому ИИ общается с людьми дальше. Сохраняется в базу, откат — в «🤖 ИИ-ассистент».",
-                     font=("Segoe UI", 12), text_color=MUTED, wraplength=900, justify="left").pack(anchor="w", padx=16)
+        def card(title, sub=""):
+            fr = ctk.CTkFrame(scroll, fg_color=CARD, corner_radius=16, border_width=1, border_color="#263554")
+            fr.pack(fill="x", padx=16, pady=(12, 0))
+            ctk.CTkLabel(fr, text=title, font=("Segoe UI Bold", 15), text_color=TEXT).pack(anchor="w", padx=18, pady=(14, 2))
+            if sub:
+                ctk.CTkLabel(fr, text=sub, font=("Segoe UI", 11), text_color=MUTED,
+                             wraplength=780, justify="left").pack(anchor="w", padx=18)
+            body = ctk.CTkFrame(fr, fg_color="transparent")
+            body.pack(fill="x", padx=18, pady=(8, 14))
+            return body
 
-        row = ctk.CTkFrame(scroll, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(16, 4))
-        ctk.CTkLabel(row, text="Аккаунт:", font=("Segoe UI Semibold", 13), text_color=TEXT).pack(side="left", padx=(0, 8))
-        self.aichat_menu = ctk.CTkOptionMenu(row, values=["Загрузка аккаунтов…"], height=40, corner_radius=10,
+        ctk.CTkLabel(scroll, text="💬 ИИ-переписка аккаунта", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=18, pady=(16, 2))
+        ctk.CTkLabel(scroll, text="Настройки на каждый аккаунт: текст, который ИИ отправит людям (можно вместе с картинкой), обработчик @… и промпт, по которому ИИ общается с людьми дальше. Сохраняется в базу, откат — в «🤖 ИИ-ассистент».",
+                     font=("Segoe UI", 12), text_color=MUTED, wraplength=900, justify="left").pack(anchor="w", padx=18)
+
+        b1 = card("👤 Аккаунт", "Выбери аккаунт и включи переписку — у каждого аккаунта свои настройки. Этот же текст можно брать в рассылку: «📣 Рассылка» → сохранённые тексты.")
+        row = ctk.CTkFrame(b1, fg_color="transparent")
+        row.pack(fill="x")
+        self.aichat_menu = ctk.CTkOptionMenu(row, values=["Загрузка аккаунтов…"], height=42, corner_radius=10,
                                              command=self._aichat_on_account)
         self.aichat_menu.pack(side="left", fill="x", expand=True)
-
         self.aichat_enabled_var = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(scroll, text="Включить ИИ-переписку для этого аккаунта",
+        ctk.CTkCheckBox(b1, text="Включить ИИ-переписку для этого аккаунта",
                         variable=self.aichat_enabled_var, fg_color=ACCENT,
-                        font=("Segoe UI", 13), text_color=TEXT).pack(anchor="w", padx=16, pady=(10, 2))
+                        font=("Segoe UI", 13), text_color=TEXT).pack(anchor="w", pady=(12, 0))
 
-        ctk.CTkLabel(scroll, text="Обработчик (куда вести заинтересованных):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(10, 2))
-        self.e_aichat_handler = ctk.CTkEntry(scroll, placeholder_text="@handler", height=38, corner_radius=9)
+        b2 = card("✉️ Текст людям", "Основной текст ИИ отправит человеку первым сообщением — можно вместе с картинкой. В тексте пишется обработчик {handler} или __HANDLER__ — подставится тот, что ниже.")
+        ctk.CTkLabel(b2, text="Обработчик (куда вести заинтересованных):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", pady=(0, 4))
+        self.e_aichat_handler = ctk.CTkEntry(b2, placeholder_text="@handler", height=40, corner_radius=9)
         enable_paste(self.e_aichat_handler)
-        self.e_aichat_handler.pack(fill="x", padx=16)
-
-        ctk.CTkLabel(scroll, text="Основной текст — ИИ отправит его человеку (можно вместе с картинкой):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(12, 2))
-        self.txt_aichat_text = ctk.CTkTextbox(scroll, height=88, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 13))
-        self.txt_aichat_text.pack(fill="x", padx=16)
-
-        img_row = ctk.CTkFrame(scroll, fg_color="transparent")
-        img_row.pack(fill="x", padx=16, pady=(10, 2))
+        self.e_aichat_handler.pack(fill="x")
+        ctk.CTkLabel(b2, text="Основной текст — ИИ отправит его человеку (можно вместе с картинкой):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", pady=(12, 4))
+        self.txt_aichat_text = ctk.CTkTextbox(b2, height=96, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 13))
+        self.txt_aichat_text.pack(fill="x")
+        img_row = ctk.CTkFrame(b2, fg_color="transparent")
+        img_row.pack(fill="x", pady=(12, 0))
         self.lbl_aichat_image = ctk.CTkLabel(img_row, text="🖼 Картинка: не выбрана", font=("Segoe UI", 12), text_color=TEXT)
         self.lbl_aichat_image.pack(side="left")
-        b_pick = ctk.CTkButton(img_row, text="🖼 Выбрать картинку…", width=180, height=36, corner_radius=10,
+        b_pick = ctk.CTkButton(img_row, text="🖼 Выбрать картинку…", width=190, height=38, corner_radius=10,
                                command=self._aichat_pick_image)
         style_button(b_pick)
         b_pick.pack(side="right", padx=(8, 0))
-        b_clear = ctk.CTkButton(img_row, text="✖ Убрать", width=100, height=36, corner_radius=10,
+        b_clear = ctk.CTkButton(img_row, text="✖ Убрать", width=104, height=38, corner_radius=10,
                                 command=self._aichat_clear_image)
         style_button(b_clear, danger=True)
         b_clear.pack(side="right")
 
-        ctk.CTkLabel(scroll, text="Промпт ИИ-переписки (как общаться с людьми):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(12, 2))
-        self.txt_aichat_prompt = ctk.CTkTextbox(scroll, height=158, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 12))
-        self.txt_aichat_prompt.pack(fill="x", padx=16)
+        b3 = card("🤖 Промпт ИИ-переписки", "Как ИИ общается с людьми после первого текста. Токены: __HANDLER__ — обработчик выше, __TEXT__ — основной текст.")
+        self.txt_aichat_prompt = ctk.CTkTextbox(b3, height=170, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 12))
+        self.txt_aichat_prompt.pack(fill="x")
 
-        b_save = ctk.CTkButton(scroll, text="💾 Сохранить настройки аккаунта", height=42, corner_radius=10,
+        b_save = ctk.CTkButton(scroll, text="💾 Сохранить настройки аккаунта", height=46, corner_radius=12,
                                command=lambda: self._aichat_do("save"))
         style_button(b_save, primary=True)
-        b_save.pack(fill="x", padx=16, pady=(12, 4))
+        b_save.pack(fill="x", padx=16, pady=(16, 2))
 
-        trow = ctk.CTkFrame(scroll, fg_color="transparent")
-        trow.pack(fill="x", padx=16, pady=(8, 2))
-        self.e_aichat_target = ctk.CTkEntry(trow, placeholder_text="Кому отправить тест: @username или ID", height=38, corner_radius=9)
+        b4 = card("🧪 Проверка", "Сначала сохранит настройки, потом отправит/спросит ИИ. Сюда удобно вписать свой основной аккаунт и проверить всё на себе.")
+        trow = ctk.CTkFrame(b4, fg_color="transparent")
+        trow.pack(fill="x")
+        self.e_aichat_target = ctk.CTkEntry(trow, placeholder_text="Кому отправить тест: @username или ID", height=40, corner_radius=9)
         enable_paste(self.e_aichat_target)
         self.e_aichat_target.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        b_send = ctk.CTkButton(trow, text="📤 Отправить текст+картинку", width=230, height=38, corner_radius=10,
+        b_send = ctk.CTkButton(trow, text="📤 Отправить текст+картинку", width=240, height=40, corner_radius=10,
                                command=self._aichat_test_send)
         style_button(b_send)
         b_send.pack(side="left")
-
-        rrow = ctk.CTkFrame(scroll, fg_color="transparent")
-        rrow.pack(fill="x", padx=16, pady=(6, 2))
-        self.e_aichat_msg = ctk.CTkEntry(rrow, placeholder_text="Сообщение человека — проверить, что ответит ИИ", height=38, corner_radius=9)
+        rrow = ctk.CTkFrame(b4, fg_color="transparent")
+        rrow.pack(fill="x", pady=(10, 0))
+        self.e_aichat_msg = ctk.CTkEntry(rrow, placeholder_text="Сообщение человека — проверить, что ответит ИИ", height=40, corner_radius=9)
         enable_paste(self.e_aichat_msg)
         self.e_aichat_msg.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        b_reply = ctk.CTkButton(rrow, text="🧪 Что ответит ИИ", width=230, height=38, corner_radius=10,
+        b_reply = ctk.CTkButton(rrow, text="🧪 Что ответит ИИ", width=240, height=40, corner_radius=10,
                                 command=self._aichat_try_reply)
         style_button(b_reply)
         b_reply.pack(side="left")
 
-        ctk.CTkLabel(scroll, text="Журнал:", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(10, 2))
-        self.txt_aichat_log = ctk.CTkTextbox(scroll, height=104, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 12))
-        self.txt_aichat_log.pack(fill="x", padx=16, pady=(0, 16))
+        b5 = card("🖥 Журнал")
+        self.txt_aichat_log = ctk.CTkTextbox(b5, height=110, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 12))
+        self.txt_aichat_log.pack(fill="x")
+        ctk.CTkFrame(scroll, fg_color="transparent").pack(pady=6)
         self._aichat_log("Выбери аккаунт выше, впиши текст, при желании выбери картинку, поправь промпт и нажми «Сохранить». "
-                         "Кнопки теста сначала сохранят настройки, потом отправят/спросят ИИ.")
+                         "Кнопки проверки сначала сохранят настройки, потом отправят/спросят ИИ.")
 
         self._aichat_load_accounts()
 
@@ -2132,6 +2442,9 @@ class App(ctk.CTk):
         self._mon_accounts_data: list = []
         self._mon_people: list = []
         self._mon_log_kind = "all"
+        self._mon_mode = "people"
+        self._mon_chat = None
+        self._mon_dialogs: list = []
         f = self.content
         f.grid_columnconfigure(0, weight=1)
         f.grid_rowconfigure(1, weight=1)
@@ -2163,8 +2476,17 @@ class App(ctk.CTk):
 
         mid = ctk.CTkFrame(cols, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
         mid.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
-        self.lbl_mon_mid = ctk.CTkLabel(mid, text="👥 Люди и переписки", font=("Segoe UI Semibold", 14), text_color=TEXT)
-        self.lbl_mon_mid.pack(anchor="w", padx=12, pady=(12, 4))
+        mid_head = ctk.CTkFrame(mid, fg_color="transparent")
+        mid_head.pack(fill="x", padx=12, pady=(12, 4))
+        self.lbl_mon_mid = ctk.CTkLabel(mid_head, text="👥 Люди и переписки", font=("Segoe UI Semibold", 14), text_color=TEXT)
+        self.lbl_mon_mid.pack(side="left")
+        self._mon_mode_btns: dict = {}
+        for mode, txt in (("people", "👥 Люди"), ("chats", "💬 Все чаты")):
+            b = ctk.CTkButton(mid_head, text=txt, width=118, height=30, corner_radius=8,
+                              command=lambda m=mode: self._mon_set_mode(m))
+            style_button(b, primary=(mode == "people"))
+            b.pack(side="right", padx=3)
+            self._mon_mode_btns[mode] = b
         self.mon_people_box = ctk.CTkScrollableFrame(mid, fg_color="transparent")
         self.mon_people_box.pack(fill="both", expand=True, padx=6, pady=(0, 8))
         ctk.CTkLabel(self.mon_people_box, text="Сначала выбери аккаунт слева.", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=8)
@@ -2177,15 +2499,27 @@ class App(ctk.CTk):
         self.mon_funnel_box.pack(fill="x", padx=12)
         srow = ctk.CTkFrame(right, fg_color="transparent")
         srow.pack(fill="x", padx=12, pady=(8, 2))
+        self.mon_stage_btns: list = []
         for txt, stage, danger in [("➡️ Перешёл", "transitioned", False), ("🎣 Заманил", "converted", False),
                                    ("🚫 Отказ", "refused", True), ("↺ Авто", "auto", False)]:
             b = ctk.CTkButton(srow, text=txt, height=32, corner_radius=9,
                               command=lambda s=stage: self._mon_set_stage(s))
             style_button(b, danger=danger)
+            self.mon_stage_btns.append(b)
             b.pack(side="left", fill="x", expand=True, padx=2)
         ctk.CTkLabel(right, text="💬 Переписка", font=("Segoe UI Semibold", 13), text_color=TEXT).pack(anchor="w", padx=12, pady=(8, 2))
         self.mon_thread_box = ctk.CTkScrollableFrame(right, fg_color="transparent")
         self.mon_thread_box.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        send_row = ctk.CTkFrame(right, fg_color="transparent")
+        send_row.pack(fill="x", padx=12, pady=(0, 10))
+        self.e_mon_send = ctk.CTkEntry(send_row, placeholder_text="Сообщение в этот чат…", height=38, corner_radius=9)
+        enable_paste(self.e_mon_send)
+        self.e_mon_send.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b_send = ctk.CTkButton(send_row, text="📤", width=52, height=38, corner_radius=9, command=self._mon_send_chat)
+        style_button(b_send, primary=True)
+        b_send.pack(side="left")
+        self.mon_send_row = send_row
+        send_row.pack_forget()
 
         logs_wrap = ctk.CTkFrame(f, fg_color="transparent")
         logs_wrap.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 14))
@@ -2231,8 +2565,8 @@ class App(ctk.CTk):
             w.destroy()
         total_persons = 0
 
-        def acc_btn(aid, title, sub):
-            b = ctk.CTkButton(self.mon_acc_box, text=f"{title}\n{sub}", height=56, anchor="w", corner_radius=10,
+        def acc_btn(aid, title, sub, height=56):
+            b = ctk.CTkButton(self.mon_acc_box, text=f"{title}\n{sub}", height=height, anchor="w", corner_radius=10,
                               command=lambda a=aid: self._mon_select_account(a))
             style_button(b, primary=(self._mon_acc_id == aid))
             b.pack(fill="x", pady=3, padx=4)
@@ -2249,7 +2583,9 @@ class App(ctk.CTk):
             title = f"{SPAM_DOT.get(str(a.get('spam_status')), '⚪')} {a.get('phone') or a.get('id')}"
             sub = (f"📨{st.get('sent', 0)} 💬{st.get('replied', 0)} 👀{st.get('interested', 0)} "
                    f"➡️{st.get('transitioned', 0)} 🎣{st.get('converted', 0)} · 🔥день {a.get('warmup_day', 1)} · сегодня {a.get('sent_today', 0)}")
-            acc_btn(int(a["id"]), title, sub)
+            _px = a.get("proxy") or {}
+            _px_txt = f"🌐 {_px.get('protocol')} {_px.get('host')}:{_px.get('port')}" if _px else "🌐 без прокси (прямой IP)"
+            acc_btn(int(a["id"]), title, f"{sub}\n{_px_txt}", height=76)
 
     def _mon_select_account(self, account_id: int):
         self._mon_acc_id = int(account_id or 0)
@@ -2263,11 +2599,15 @@ class App(ctk.CTk):
                 w.destroy()
         except Exception:
             pass
+        self._mon_chat = None
         self._mon_load_conversations()
         self._mon_load_logs()
 
     def _mon_load_conversations(self):
         aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        if getattr(self, "_mon_mode", "people") == "chats":
+            self._mon_load_dialogs()
+            return
 
         def work():
             res = self.api.monitor_conversations(aid or None)
@@ -2387,6 +2727,184 @@ class App(ctk.CTk):
                     self._mon_load_conversations()
                     self._mon_load_thread()
             self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_set_mode(self, mode: str):
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        if mode == "chats" and aid == 0:
+            self.toast("Выбери конкретный аккаунт слева — чаты собираются по аккаунту", BAD)
+            mode = "people"
+        self._mon_mode = mode
+        for k, b in getattr(self, "_mon_mode_btns", {}).items():
+            style_button(b, primary=(k == mode))
+        for b in getattr(self, "mon_stage_btns", []) or []:
+            try:
+                b.configure(state="disabled" if mode == "chats" else "normal")
+            except Exception:
+                pass
+        if mode == "chats":
+            try:
+                self.mon_send_row.pack(fill="x", padx=12, pady=(0, 10))
+            except Exception:
+                pass
+            self._mon_chat = None
+            self._mon_load_dialogs()
+        else:
+            try:
+                self.mon_send_row.pack_forget()
+            except Exception:
+                pass
+            self._mon_load_conversations()
+
+    def _mon_load_dialogs(self):
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        if not aid:
+            return
+
+        def work():
+            res = self.api.monitor_dialogs(aid, 80)
+
+            def show():
+                if not res.get("ok"):
+                    self.toast(res.get("error", "Не загрузились чаты"), BAD)
+                    self._mon_dialogs = []
+                else:
+                    self._mon_dialogs = res.get("dialogs") or []
+                self._mon_render_dialogs()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_render_dialogs(self):
+        for w in self.mon_people_box.winfo_children():
+            w.destroy()
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        self.lbl_mon_mid.configure(text=f"💬 Все чаты — аккаунт #{aid}" if aid else "💬 Все чаты")
+        if not self._mon_dialogs:
+            ctk.CTkLabel(self.mon_people_box, text="Чатов пока нет или список ещё грузится. Выбери аккаунт слева — подтянутся все его диалоги.",
+                         font=("Segoe UI", 12), text_color=MUTED, wraplength=420).pack(anchor="w", padx=8, pady=8)
+            return
+        kind_icon = {"user": "👤", "group": "👥", "channel": "📢", "bot": "🤖"}
+        for d in self._mon_dialogs:
+            unread = f" · ●{d.get('unread')}" if d.get("unread") else ""
+            who = d.get("username") or str(d.get("peer_id"))
+            snippet = (d.get("last_text") or "—").replace("\n", " ")[:54]
+            when = str(d.get("last_time") or "")[5:16]
+            is_sel = bool(getattr(self, "_mon_chat", None)) and int(self._mon_chat.get("peer_id") or 0) == int(d.get("peer_id") or 0)
+            b = ctk.CTkButton(self.mon_people_box,
+                              text=f"{kind_icon.get(str(d.get('kind')), '💬')} {d.get('name') or who}{unread}\n{who} · {snippet} · {when}",
+                              height=54, anchor="w", corner_radius=10,
+                              command=lambda dc=d: self._mon_select_chat(dc))
+            style_button(b, primary=is_sel)
+            b.pack(fill="x", pady=3, padx=4)
+
+    def _mon_select_chat(self, dchat: dict):
+        self._mon_chat = {"peer_id": int(dchat.get("peer_id") or 0),
+                          "name": dchat.get("name") or "", "username": dchat.get("username") or ""}
+        self._mon_render_dialogs()
+        self.mon_person_label.configure(
+            text=f"💬 {self._mon_chat['name'] or self._mon_chat['username']} · id {self._mon_chat['peer_id']}")
+        for w in self.mon_funnel_box.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(self.mon_funnel_box, text="Режим всех чатов: пиши сообщением снизу, правь ✏️ и удаляй 🗑 свои сообщения — полный доступ от аккаунта.",
+                     font=("Segoe UI", 11), text_color=MUTED, wraplength=360, justify="left").pack(anchor="w", pady=2)
+        self._mon_load_chat_messages()
+
+    def _mon_load_chat_messages(self):
+        chat = dict(getattr(self, "_mon_chat", None) or {})
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        if not chat.get("peer_id"):
+            return
+
+        def work():
+            res = self.api.monitor_chat(aid, int(chat["peer_id"]), 60)
+
+            def show():
+                cur = getattr(self, "_mon_chat", None) or {}
+                if int(cur.get("peer_id") or 0) != int(chat["peer_id"]):
+                    return
+                if not res.get("ok"):
+                    self.toast(res.get("error", "Не загрузились сообщения"), BAD)
+                    return
+                self._mon_render_chat_thread(res.get("messages") or [])
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_render_chat_thread(self, messages: list):
+        for w in self.mon_thread_box.winfo_children():
+            w.destroy()
+        if not messages:
+            ctk.CTkLabel(self.mon_thread_box, text="Сообщений пока нет — напиши первое вниз.",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=8, pady=8)
+            return
+        for m in messages:
+            is_out = bool(m.get("out"))
+            row = ctk.CTkFrame(self.mon_thread_box, fg_color="transparent")
+            row.pack(fill="x", pady=3, padx=6)
+            who = "📤 Аккаунт" if is_out else "👤 Собеседник"
+            when = str(m.get("time") or "")[5:16]
+            edited = " · ред." if m.get("edited") else ""
+            lab = ctk.CTkLabel(row, text=f"{who} · {when}{edited}\n{m.get('text') or '…'}",
+                               fg_color="#12352a" if is_out else "#1e2c47", corner_radius=10,
+                               wraplength=300, justify="left", text_color=TEXT, font=("Segoe UI", 12))
+            lab.pack(anchor="e" if is_out else "w", padx=8, pady=4, ipadx=8, ipady=4)
+            if is_out:
+                arow = ctk.CTkFrame(row, fg_color="transparent")
+                arow.pack(anchor="e", padx=8)
+                b_edit = ctk.CTkButton(arow, text="✏️", width=38, height=28, corner_radius=7,
+                                       command=lambda mid=m.get("id"), t=m.get("text") or "": self._mon_edit_chat(mid, t))
+                style_button(b_edit)
+                b_edit.pack(side="left", padx=2)
+                b_del = ctk.CTkButton(arow, text="🗑", width=38, height=28, corner_radius=7,
+                                      command=lambda mid=m.get("id"): self._mon_delete_chat(mid))
+                style_button(b_del, danger=True)
+                b_del.pack(side="left", padx=2)
+
+    def _mon_send_chat(self):
+        chat = getattr(self, "_mon_chat", None) or {}
+        text = self.e_mon_send.get().strip()
+        if not chat.get("peer_id"):
+            self.toast("Сначала выбери чат в середине", BAD)
+            return
+        if not text:
+            return
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        peer_id = int(chat["peer_id"])
+        self.e_mon_send.delete(0, "end")
+
+        def work():
+            res = self.api.monitor_send(aid, peer_id, text)
+            self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
+                                   self._mon_load_chat_messages()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_edit_chat(self, message_id, old_text: str):
+        chat = getattr(self, "_mon_chat", None) or {}
+        if not chat.get("peer_id") or not message_id:
+            return
+        dlg = ctk.CTkInputDialog(title="✏️ Изменить сообщение", text="Новый текст:")
+        new_text = dlg.get_input()
+        if not new_text or not new_text.strip():
+            return
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        peer_id = int(chat["peer_id"])
+
+        def work():
+            res = self.api.monitor_edit(aid, peer_id, int(message_id), new_text.strip())
+            self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
+                                   self._mon_load_chat_messages()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_delete_chat(self, message_id):
+        chat = getattr(self, "_mon_chat", None) or {}
+        if not chat.get("peer_id") or not message_id:
+            return
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        peer_id = int(chat["peer_id"])
+
+        def work():
+            res = self.api.monitor_delete(aid, peer_id, [int(message_id)])
+            self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
+                                   self._mon_load_chat_messages()))
         threading.Thread(target=work, daemon=True).start()
 
     def _mon_set_log_kind(self, kind: str):

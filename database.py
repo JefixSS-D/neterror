@@ -60,7 +60,8 @@ async def init_db():
             account_ids TEXT,
             template_ids TEXT,
             status TEXT DEFAULT 'paused',
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            translit INTEGER DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS logs (
@@ -292,14 +293,20 @@ async def get_templates(active_only=True):
         return await cur.fetchall()
 
 # ===== КАМПАНИИ =====
-async def save_campaign(name, handler, account_ids, template_ids):
+async def save_campaign(name, handler, account_ids, template_ids, translit=0):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
-        INSERT INTO campaigns (name, handler_username, account_ids, template_ids)
-        VALUES (?, ?, ?, ?)
-        """, (name, handler, account_ids, template_ids))
+        INSERT INTO campaigns (name, handler_username, account_ids, template_ids, translit)
+        VALUES (?, ?, ?, ?, ?)
+        """, (name, handler, account_ids, template_ids, 1 if translit else 0))
         await db.commit()
         return cur.lastrowid
+
+async def get_account_by_id(account_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT * FROM accounts WHERE id=?", (account_id,))
+        return await cur.fetchone()
+
 
 async def get_campaign(campaign_id):
     async with aiosqlite.connect(DB_PATH) as db:

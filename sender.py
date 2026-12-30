@@ -3,6 +3,7 @@ import random
 from telethon import TelegramClient
 import database as db
 from core.paths import resolve_session_path
+from core.translit import translit as _translit_text
 
 DAY_LIMITS = {
     1: 3, 2: 5, 3: 8, 4: 12, 5: 18, 6: 25, 7: 30,
@@ -21,6 +22,7 @@ async def send_campaign(campaign_id):
         return
 
     handler = campaign[2]
+    use_translit = len(campaign) > 7 and bool(campaign[7])
     templates = await db.get_templates()
     if campaign[4]:
         wanted = {int(x) for x in str(campaign[4]).split(",") if x.strip().isdigit()}
@@ -76,7 +78,8 @@ async def send_campaign(campaign_id):
         if not client or current_acc != acc[0]:
             if client:
                 await client.disconnect()
-            client = TelegramClient(session_path, api_id, api_hash)
+            from core import proxies as _proxies
+            client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
             await client.connect()
             if not await client.is_user_authorized():
                 print(f"[sender] аккаунт {acc[0]}: сессия не авторизована, пропускаю")
@@ -87,6 +90,8 @@ async def send_campaign(campaign_id):
             current_acc = acc[0]
 
         text = random.choice(templates)[1].replace("{handler}", handler)
+        if use_translit:
+            text = _translit_text(text)
 
         try:
             await client.send_message(user[2], text)
@@ -102,3 +107,31 @@ async def send_campaign(campaign_id):
 
     if client:
         await client.disconnect()
+
+async def test_send(account_id, target, text, translit_flag=False):
+    """Send one text to a test recipient (e.g. owner's own account) via a chosen account."""
+    cfg = await db.get_all_settings()
+    api_id = int(cfg["api_id"])
+    api_hash = cfg["api_hash"]
+    acc = await db.get_account_by_id(int(account_id))
+    if not acc:
+        return {"ok": False, "error": "Аккаунт-отправитель не найден"}
+    if translit_flag:
+        text = _translit_text(text)
+    from core import proxies as _proxies
+    client = TelegramClient(resolve_session_path(acc[2]), api_id, api_hash,
+                            **await _proxies.client_kwargs_for_account(acc[0]))
+    try:
+        await asyncio.wait_for(client.connect(), timeout=30)
+        if not await client.is_user_authorized():
+            return {"ok": False, "error": "Сессия аккаунта-отправителя не авторизована"}
+        await client.send_message(target, text)
+    except Exception as e:
+        return {"ok": False, "error": f"Не отправилось: {str(e)[:250]}"}
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+    await db.log_send(acc[0], str(target), text, "ok")
+    return {"ok": True, "reply": f"✅ Тест отправлен с аккаунта #{acc[0]} на {target} — проверь, что дошло"}

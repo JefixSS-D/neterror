@@ -219,7 +219,8 @@ async def send_intro(account_id: int, target: str) -> dict:
         from core.paths import resolve_session_path
 
         text = cfg.get("text") or ""
-        client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash)
+        from core import proxies as _proxies
+        client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash, **await _proxies.client_kwargs_for_account(int(acc["id"])))
         try:
             await client.connect()
             if not await client.is_user_authorized():

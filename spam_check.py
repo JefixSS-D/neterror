@@ -155,7 +155,8 @@ async def check_spam(account_id):
             return {"ok": False, "error": str(e)[:300]}
 
         session_path = resolve_session_path(acc["session_file"])
-        client = TelegramClient(session_path, api_id, api_hash)
+        from core import proxies as _proxies
+        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(account_id))
         await asyncio.wait_for(client.connect(), timeout=30)
         if not await client.is_user_authorized():
             await db.set_spam_status(account_id, "error")

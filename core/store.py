@@ -115,6 +115,22 @@ async def init_store() -> None:
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
+        CREATE TABLE IF NOT EXISTS proxies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    protocol TEXT NOT NULL DEFAULT 'mtproto',
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    secret TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unknown',
+    latency_ms INTEGER,
+    source TEXT NOT NULL DEFAULT '',
+    account_id INTEGER,
+    last_checked TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
         CREATE INDEX IF NOT EXISTS idx_ai_actions_created ON ai_actions(id DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(id DESC);
         """)
@@ -124,6 +140,12 @@ async def init_store() -> None:
         cols = {r[1] for r in await cur.fetchall()}
         if "ip" not in cols:
             await db.execute("ALTER TABLE auth_tokens ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
+            await db.commit()
+        # Migration: campaigns.translit (send campaign texts in Latin transliteration)
+        cur = await db.execute("PRAGMA table_info(campaigns)")
+        ccols = {r[1] for r in await cur.fetchall()}
+        if ccols and "translit" not in ccols:
+            await db.execute("ALTER TABLE campaigns ADD COLUMN translit INTEGER DEFAULT 0")
             await db.commit()
         # Migration: installs from earlier builds seeded the founder as plain
         # "founder" — rename that account to FOUNDER_LOGIN (password/HWID kept).

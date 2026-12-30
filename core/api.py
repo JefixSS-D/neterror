@@ -93,7 +93,7 @@ async def auth_guard(request: Request, call_next):
             "ai": "ai_chat", "users": "users_manage", "settings": "settings",
             "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
             "accounts": "accounts", "campaigns": "campaigns", "chats": "parsing",
-            "warmup": "warmup", "aichat": "settings", "monitor": "accounts",
+            "warmup": "warmup", "aichat": "settings", "monitor": "accounts", "proxies": "accounts",
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
@@ -369,7 +369,16 @@ async def api_accounts_list(request: Request):
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM accounts ORDER BY id DESC")
         rows = await cur.fetchall()
-    return {"ok": True, "accounts": [dict(r) for r in rows]}
+    from core import proxies as _prox
+
+    accounts = []
+    for r in rows:
+        d = dict(r)
+        px = await _prox.proxy_for_account(int(d["id"]))
+        d["proxy"] = ({"id": px["id"], "protocol": px["protocol"], "host": px["host"],
+                       "port": px["port"], "status": px["status"]} if px else None)
+        accounts.append(d)
+    return {"ok": True, "accounts": accounts}
 
 
 @app.post("/api/accounts/qr/start")
@@ -485,6 +494,44 @@ async def api_campaigns_list(request: Request):
     return {"ok": True, "campaigns": [dict(r) for r in rows]}
 
 
+@app.get("/api/campaigns/texts")
+async def api_campaigns_texts(request: Request):
+    """Saved mailing texts: DB templates + per-account ИИ-переписка texts."""
+    import json as _json
+
+    import aiosqlite
+    import database as legacy_db
+
+    from config import DB_PATH
+
+    try:
+        templates = [{"id": int(t[0]), "text": t[1]} for t in await legacy_db.get_templates(active_only=False)]
+    except Exception:
+        templates = []
+    aichat = []
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cur = await db.execute("SELECT key, value FROM settings WHERE key LIKE 'aichat_cfg_%'")
+            cfgs = await cur.fetchall()
+            cur = await db.execute("SELECT id, phone FROM accounts")
+            phones = {int(r["id"]): (r["phone"] or "") for r in await cur.fetchall()}
+        for r in cfgs:
+            try:
+                aid = int(str(r["key"]).rsplit("_", 1)[-1])
+                cfg = _json.loads(r["value"] or "{}")
+            except Exception:
+                continue
+            text = (cfg.get("text") or "").strip()
+            if text:
+                aichat.append({"account_id": aid, "phone": phones.get(aid, ""),
+                               "text": text, "handler": cfg.get("handler") or "",
+                               "image_name": cfg.get("image_name") or ""})
+    except Exception:
+        pass
+    return {"ok": True, "templates": templates, "aichat": aichat}
+
+
 @app.post("/api/campaigns/create")
 async def api_campaigns_create(request: Request):
     import aiosqlite
@@ -515,6 +562,7 @@ async def api_campaigns_create(request: Request):
         str(data.get("handler") or "").strip(),
         ",".join(str(i) for i in account_ids),
         ",".join(str(i) for i in template_ids),
+        translit=1 if data.get("translit") else 0,
     )
     await legacy_db.set_campaign_status(cid, "active")
     asyncio.create_task(sender.send_campaign(cid))
@@ -537,6 +585,29 @@ async def api_campaigns_stop(request: Request, campaign_id: int):
 
     await legacy_db.set_campaign_status(campaign_id, "paused")
     return {"ok": True, "reply": f"⏸ Кампания #{campaign_id} остановлена"}
+
+
+@app.post("/api/campaigns/test-send")
+async def api_campaigns_test_send(request: Request):
+    import sender
+
+    data = await request.json()
+    try:
+        account_id = int(data.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    target = str(data.get("target") or "").strip()
+    text = str(data.get("text") or "").strip()
+    if not account_id:
+        return JSONResponse({"ok": False, "error": "Выбери аккаунт-отправитель"}, status_code=400)
+    if not target:
+        return JSONResponse({"ok": False, "error": "Укажи, кому отправить тест (@username или ID)"}, status_code=400)
+    if not text:
+        return JSONResponse({"ok": False, "error": "Добавь текст рассылки"}, status_code=400)
+    res = await sender.test_send(account_id, target, text, bool(data.get("translit")))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
 
 
 @app.get("/api/chats")
@@ -803,6 +874,169 @@ async def api_monitor_logs(request: Request):
     res = await monitor.unified_logs(str(request.query_params.get("kind") or "all"),
                                      _int_param(request, "account_id") or None,
                                      _int_param(request, "limit") or 80)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.get("/api/monitor/dialogs")
+async def api_monitor_dialogs(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    res = await monitor.list_dialogs(_int_param(request, "account_id"),
+                                     _int_param(request, "limit") or 80)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.get("/api/monitor/chat")
+async def api_monitor_chat(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    res = await monitor.get_chat_messages(_int_param(request, "account_id"),
+                                          _int_param(request, "peer_id"),
+                                          _int_param(request, "limit") or 60)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/monitor/chat/send")
+async def api_monitor_chat_send(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    res = await monitor.send_chat_message(int(data.get("account_id") or 0),
+                                          int(data.get("peer_id") or 0),
+                                          str(data.get("text") or ""))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/monitor/chat/edit")
+async def api_monitor_chat_edit(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    res = await monitor.edit_chat_message(int(data.get("account_id") or 0),
+                                          int(data.get("peer_id") or 0),
+                                          int(data.get("message_id") or 0),
+                                          str(data.get("text") or ""))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/monitor/chat/delete")
+async def api_monitor_chat_delete(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    res = await monitor.delete_chat_messages(int(data.get("account_id") or 0),
+                                             int(data.get("peer_id") or 0),
+                                             data.get("message_ids") or [])
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+def _proxies_forbidden(request: Request):
+    if request.state.perms.get("accounts"):
+        return None
+    return JSONResponse({"ok": False, "error": "Прокси доступны по праву «Аккаунты»"}, status_code=403)
+
+
+@app.get("/api/proxies")
+async def api_proxies_list(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    return {"ok": True, "proxies": await proxies.list_proxies()}
+
+
+@app.post("/api/proxies/add")
+async def api_proxies_add(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    res = await proxies.add_proxy(await request.json())
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/proxies/delete")
+async def api_proxies_delete(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    return await proxies.delete_proxy(int(data.get("id") or 0))
+
+
+@app.post("/api/proxies/assign")
+async def api_proxies_assign(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    res = await proxies.assign_proxy(int(data.get("id") or 0), int(data.get("account_id") or 0))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/proxies/check")
+async def api_proxies_check(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    if data.get("id"):
+        res = await proxies.check_proxy(int(data["id"]))
+    else:
+        res = await proxies.check_all()
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/proxies/parse")
+async def api_proxies_parse(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    res = await proxies.import_from_site(str(data.get("url") or ""))
     if not res.get("ok"):
         return JSONResponse(res, status_code=400)
     return res

@@ -93,7 +93,8 @@ async def create_bot_via_botfather(display_name: str = "", username: str = "") -
             base += "_bot"
         candidates = [base] + [f"{base[:24]}{secrets.token_hex(2)}_bot" for _ in range(5)]
 
-        client = TelegramClient(session_path, api_id, api_hash)
+        from core import proxies as _proxies
+        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
         # connect() + explicit authorization check — NEVER client.start():
         # on a server it would block on an interactive phone/code prompt.
         await asyncio.wait_for(client.connect(), timeout=30)

@@ -9,7 +9,8 @@ async def listen_handler(session_file, campaign_id=None):
     if not session_file.startswith("sessions/"):
         session_file = f"sessions/{session_file}"
 
-    client = TelegramClient(session_file, api_id, api_hash)
+    from core import proxies as _proxies
+    client = TelegramClient(session_file, api_id, api_hash, **await _proxies.client_kwargs_for_session(session_file))
     await client.start()
 
     @client.on(events.NewMessage(incoming=True))

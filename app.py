@@ -206,7 +206,8 @@ async def run_search(keyword: str = Form(...)):
         session_path = acc[2]
         if not session_path.startswith("sessions/"):
             session_path = f"sessions/{session_path}"
-        client = TelegramClient(session_path, api_id, api_hash)
+        from core import proxies as _proxies
+        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
         await client.start()
         await p.search_chats(client, keyword)
         await client.disconnect()
@@ -306,7 +307,8 @@ async def send_to_user(user_id: str):
     if not session_path.startswith("sessions/"):
         session_path = f"sessions/{session_path}"
     try:
-        client = TelegramClient(session_path, api_id, api_hash)
+        from core import proxies as _proxies
+        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
         await client.start()
         await client.send_message(username, text)
         await client.disconnect()

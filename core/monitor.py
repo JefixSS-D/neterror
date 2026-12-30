@@ -11,6 +11,7 @@ stage "auto" (or no row) means "detect it from the messages".
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import aiosqlite
@@ -145,6 +146,16 @@ async def list_accounts_stats() -> dict:
             warm = {int(r["account_id"]): dict(r) for r in await cur.fetchall()}
         except Exception:
             warm = {}
+        try:
+            cur = await db.execute("SELECT * FROM proxies WHERE account_id IS NOT NULL")
+            proxy_by_acc = {
+                int(r["account_id"]): {"id": int(r["id"]), "protocol": r["protocol"] or "mtproto",
+                                       "host": r["host"], "port": int(r["port"]),
+                                       "status": r["status"] or "unknown"}
+                for r in await cur.fetchall()
+            }
+        except Exception:
+            proxy_by_acc = {}
     people = await _load_people(None)
     by_acc: dict[int, list[dict]] = {}
     for p in people:
@@ -171,6 +182,7 @@ async def list_accounts_stats() -> dict:
             "warmup_day": int(w.get("day") or 1),
             "warmup_status": w.get("status") or "cold",
             "warmup_actions_today": int(w.get("actions_today") or 0),
+            "proxy": proxy_by_acc.get(int(a["id"])),
             "stats": stats,
         })
     return {"ok": True, "accounts": out}
@@ -299,3 +311,159 @@ async def unified_logs(kind: str = "all", account_id: int | None = None, limit: 
                              "text": r["message"] or "", "status": r["status"] or "", "error": ""})
     rows.sort(key=lambda x: x["time"] or "", reverse=True)
     return {"ok": True, "kind": kind, "account_id": account_id or 0, "logs": rows[:limit]}
+
+
+# ---------------------------------------------------------------- live chats (Telethon)
+
+async def _open_account(account_id: int):
+    """Connected + authorized TelegramClient for an account (proxy-aware)."""
+    import database as legacy_db
+    from telethon import TelegramClient
+
+    from core import proxies as prox
+    from core.paths import resolve_session_path
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM accounts WHERE id=?", (int(account_id),))
+        acc = await cur.fetchone()
+    if not acc:
+        raise ValueError("Аккаунт не найден")
+    cfg = await legacy_db.get_all_settings()
+    try:
+        api_id = int(cfg.get("api_id") or 0)
+    except (TypeError, ValueError):
+        api_id = 0
+    api_hash = cfg.get("api_hash") or ""
+    if not api_id or not api_hash:
+        raise ValueError("Не настроены api_id/api_hash (⚙️ Настройки → Telegram)")
+    client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash,
+                            **await prox.client_kwargs_for_account(int(acc["id"])))
+    await asyncio.wait_for(client.connect(), timeout=30)
+    if not await client.is_user_authorized():
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        raise ValueError("Сессия аккаунта не авторизована (разлогинена)")
+    return client
+
+
+def _iso(dt) -> str:
+    try:
+        return dt.strftime("%Y-%m-%d %H:%M:%S") if dt else ""
+    except Exception:
+        return str(dt or "")
+
+
+async def _resolve_entity(client, peer_id: int):
+    try:
+        return await client.get_entity(int(peer_id))
+    except Exception:
+        pass
+    # Channels/groups often need a dialogs scan to learn the access hash.
+    async for d in client.iter_dialogs(limit=200):
+        if int(d.id) == int(peer_id):
+            return d.entity
+    raise ValueError("Чат не найден в диалогах аккаунта")
+
+
+async def list_dialogs(account_id: int, limit: int = 80) -> dict:
+    try:
+        client = await _open_account(account_id)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    try:
+        out = []
+        async for d in client.iter_dialogs(limit=int(limit)):
+            ent = d.entity
+            if getattr(ent, "broadcast", False):
+                kind = "channel"
+            elif d.is_group:
+                kind = "group"
+            elif getattr(ent, "bot", False):
+                kind = "bot"
+            else:
+                kind = "user"
+            msg = d.message
+            out.append({
+                "peer_id": int(d.id), "name": d.name or "",
+                "username": getattr(ent, "username", "") or "",
+                "kind": kind, "unread": int(d.unread_count or 0),
+                "last_text": ((msg.message if msg else "") or "")[:140],
+                "last_time": _iso(getattr(msg, "date", None)) if msg else "",
+            })
+        return {"ok": True, "account_id": int(account_id), "dialogs": out}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+async def get_chat_messages(account_id: int, peer_id: int, limit: int = 60) -> dict:
+    try:
+        client = await _open_account(account_id)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    try:
+        entity = await _resolve_entity(client, peer_id)
+        msgs = await client.get_messages(entity, limit=int(limit))
+        out = []
+        for m in reversed(msgs):
+            text = m.message or ""
+            if not text and getattr(m, "media", None):
+                text = "🖼 Медиа"
+            out.append({"id": int(m.id), "out": bool(m.out), "text": text,
+                        "time": _iso(m.date), "edited": _iso(getattr(m, "edit_date", None))})
+        return {"ok": True, "account_id": int(account_id), "peer_id": int(peer_id), "messages": out}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+async def _chat_action(account_id: int, peer_id: int, fn) -> dict:
+    try:
+        client = await _open_account(account_id)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    try:
+        entity = await _resolve_entity(client, peer_id)
+        return await fn(client, entity)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+async def send_chat_message(account_id: int, peer_id: int, text: str) -> dict:
+    async def do(client, entity):
+        sent = await client.send_message(entity, text)
+        return {"ok": True, "id": int(sent.id), "reply": "✅ Сообщение отправлено"}
+    return await _chat_action(account_id, peer_id, do)
+
+
+async def edit_chat_message(account_id: int, peer_id: int, message_id: int, text: str) -> dict:
+    async def do(client, entity):
+        await client.edit_message(entity, int(message_id), text)
+        return {"ok": True, "reply": "✅ Сообщение изменено"}
+    return await _chat_action(account_id, peer_id, do)
+
+
+async def delete_chat_messages(account_id: int, peer_id: int, message_ids: list) -> dict:
+    async def do(client, entity):
+        ids = [int(x) for x in (message_ids or [])]
+        if not ids:
+            return {"ok": False, "error": "Не выбрано сообщений для удаления"}
+        await client.delete_messages(entity, ids)
+        return {"ok": True, "reply": f"🗑 Удалено сообщений: {len(ids)}"}
+    return await _chat_action(account_id, peer_id, do)

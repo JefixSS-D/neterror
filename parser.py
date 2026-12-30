@@ -59,7 +59,8 @@ async def parse_all():
     session_path = resolve_session_path(acc[2])
 
     print(f"[parser] использую сессию: {session_path}")
-    client = TelegramClient(session_path, api_id, api_hash)
+    from core import proxies as _proxies
+    client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
     await client.connect()
     if not await client.is_user_authorized():
         print("[parser] сессия не авторизована — перевойди в аккаунт по QR")

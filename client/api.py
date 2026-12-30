@@ -408,10 +408,62 @@ class ClientAPI:
     def chats(self) -> dict:
         return self._req("GET", "/api/chats")
 
-    def create_campaign(self, name: str, handler: str, account_ids: list, texts: list) -> dict:
+    def create_campaign(self, name: str, handler: str, account_ids: list, texts: list, translit: bool = False) -> dict:
         return self._req("POST", "/api/campaigns/create", json={
             "name": name, "handler": handler, "account_ids": account_ids, "texts": texts,
+            "translit": bool(translit),
         })
+
+    def mail_texts(self) -> dict:
+        return self._req("GET", "/api/campaigns/texts", timeout=20)
+
+    def campaign_test_send(self, account_id: int, target: str, text: str, translit: bool = False) -> dict:
+        return self._req("POST", "/api/campaigns/test-send", json={
+            "account_id": int(account_id or 0), "target": target, "text": text,
+            "translit": bool(translit),
+        }, timeout=60)
+
+    # --- proxies (per-account MTProto/SOCKS5) ---
+    def proxies_list(self) -> dict:
+        return self._req("GET", "/api/proxies", timeout=20)
+
+    def proxy_add(self, data: dict) -> dict:
+        return self._req("POST", "/api/proxies/add", json=data, timeout=20)
+
+    def proxy_delete(self, proxy_id: int) -> dict:
+        return self._req("POST", "/api/proxies/delete", json={"id": int(proxy_id)}, timeout=20)
+
+    def proxy_assign(self, proxy_id: int, account_id: int) -> dict:
+        return self._req("POST", "/api/proxies/assign",
+                         json={"id": int(proxy_id), "account_id": int(account_id or 0)}, timeout=20)
+
+    def proxy_check(self, proxy_id: int | None = None) -> dict:
+        return self._req("POST", "/api/proxies/check",
+                         json={"id": int(proxy_id) if proxy_id else None}, timeout=180)
+
+    def proxy_parse_site(self, url: str) -> dict:
+        return self._req("POST", "/api/proxies/parse", json={"url": url}, timeout=60)
+
+    # --- monitor live chats (all dialogs: send/edit/delete) ---
+    def monitor_dialogs(self, account_id: int, limit: int = 80) -> dict:
+        return self._req("GET", f"/api/monitor/dialogs?account_id={int(account_id or 0)}&limit={int(limit)}", timeout=90)
+
+    def monitor_chat(self, account_id: int, peer_id: int, limit: int = 60) -> dict:
+        return self._req("GET", f"/api/monitor/chat?account_id={int(account_id or 0)}&peer_id={int(peer_id or 0)}&limit={int(limit)}", timeout=90)
+
+    def monitor_send(self, account_id: int, peer_id: int, text: str) -> dict:
+        return self._req("POST", "/api/monitor/chat/send",
+                         json={"account_id": int(account_id or 0), "peer_id": int(peer_id or 0), "text": text}, timeout=60)
+
+    def monitor_edit(self, account_id: int, peer_id: int, message_id: int, text: str) -> dict:
+        return self._req("POST", "/api/monitor/chat/edit",
+                         json={"account_id": int(account_id or 0), "peer_id": int(peer_id or 0),
+                               "message_id": int(message_id or 0), "text": text}, timeout=60)
+
+    def monitor_delete(self, account_id: int, peer_id: int, message_ids: list) -> dict:
+        return self._req("POST", "/api/monitor/chat/delete",
+                         json={"account_id": int(account_id or 0), "peer_id": int(peer_id or 0),
+                               "message_ids": [int(x) for x in message_ids]}, timeout=60)
 
     def start_campaign(self, campaign_id: int) -> dict:
         return self._req("POST", f"/api/campaigns/{campaign_id}/start", json={})
