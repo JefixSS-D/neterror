@@ -3,6 +3,7 @@ import random
 from telethon import TelegramClient
 import database as db
 from core.paths import resolve_session_path
+from core.translit import apply_bypass as _apply_bypass
 from core.translit import translit as _translit_text
 
 DAY_LIMITS = {
@@ -22,7 +23,7 @@ async def send_campaign(campaign_id):
         return
 
     handler = campaign[2]
-    use_translit = len(campaign) > 7 and bool(campaign[7])
+    bypass_mode = int(campaign[7]) if len(campaign) > 7 and campaign[7] is not None else 0
     templates = await db.get_templates()
     if campaign[4]:
         wanted = {int(x) for x in str(campaign[4]).split(",") if x.strip().isdigit()}
@@ -90,8 +91,7 @@ async def send_campaign(campaign_id):
             current_acc = acc[0]
 
         text = random.choice(templates)[1].replace("{handler}", handler)
-        if use_translit:
-            text = _translit_text(text)
+        text = _apply_bypass(text, bypass_mode)
 
         try:
             await client.send_message(user[2], text)
@@ -108,7 +108,7 @@ async def send_campaign(campaign_id):
     if client:
         await client.disconnect()
 
-async def test_send(account_id, target, text, translit_flag=False):
+async def test_send(account_id, target, text, translit_flag=0):
     """Send one text to a test recipient (e.g. owner's own account) via a chosen account."""
     cfg = await db.get_all_settings()
     api_id = int(cfg["api_id"])
@@ -116,8 +116,7 @@ async def test_send(account_id, target, text, translit_flag=False):
     acc = await db.get_account_by_id(int(account_id))
     if not acc:
         return {"ok": False, "error": "Аккаунт-отправитель не найден"}
-    if translit_flag:
-        text = _translit_text(text)
+    text = _apply_bypass(text, int(translit_flag or 0))
     from core import proxies as _proxies
     client = TelegramClient(resolve_session_path(acc[2]), api_id, api_hash,
                             **await _proxies.client_kwargs_for_account(acc[0]))

@@ -677,6 +677,12 @@ class App(ctk.CTk):
                 fr.grid_remove()
             except Exception:
                 pass
+        try:
+            # without weights the tab frame hugs its requested width (tiny column at the left)
+            self.content.grid_columnconfigure(0, weight=1)
+            self.content.grid_rowconfigure(0, weight=1)
+        except Exception:
+            pass
         frame = cache.get(key)
         if frame is not None:
             try:
@@ -698,6 +704,12 @@ class App(ctk.CTk):
         if key in self._WRAP_SCROLL_TABS:
             target = ctk.CTkScrollableFrame(frame, fg_color="transparent")
             target.pack(fill="both", expand=True)
+            try:
+                _canvas = target._parent_canvas
+                _win_id = target._create_window_id
+                _canvas.bind("<Configure>", lambda e, c=_canvas, w=_win_id: c.itemconfigure(w, width=e.width), add="+")
+            except Exception:
+                pass
         orig_content = self.content
         self.content = target  # tab builders pack into self.content
         try:
@@ -1484,7 +1496,7 @@ class App(ctk.CTk):
 
     def _acc_build_proxy_body(self):
         f = self.content
-        ctk.CTkLabel(f, text="🌐 Прокси на каждый аккаунт — свой IP: MTProto (секрет из ссылки t.me/proxy) или SOCKS5. Добавляй вручную или парсь сайты со списками.",
+        ctk.CTkLabel(f, text="🌐 Прокси на каждый аккаунт — свой IP: MTProto (секрет из ссылки t.me/proxy) или SOCKS5. Добавляй вручную, парсь свои сайты или жми готовый список «tgproxy.pink».",
                      font=("Segoe UI", 12), text_color=MUTED, wraplength=900, justify="left").pack(anchor="w", padx=22, pady=(6, 0))
         form = ctk.CTkFrame(f, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
         form.pack(fill="x", padx=22, pady=(12, 6))
@@ -1515,10 +1527,15 @@ class App(ctk.CTk):
         srow.pack(fill="x", padx=22, pady=(6, 4))
         self.e_px_site = ctk.CTkEntry(srow, placeholder_text="Сайт со списком прокси (найдёт t.me/proxy, t.me/socks и host:port)", height=38, corner_radius=9)
         enable_paste(self.e_px_site)
+        self.e_px_site.insert(0, "https://tgproxy.pink/")
         self.e_px_site.pack(side="left", fill="x", expand=True, padx=(0, 8))
         b_parse = ctk.CTkButton(srow, text="🌐 Спарсить сайт", width=170, height=38, corner_radius=10, command=self._px_parse)
         style_button(b_parse)
-        b_parse.pack(side="left")
+        b_parse.pack(side="left", padx=(0, 8))
+        b_preset = ctk.CTkButton(srow, text="🌐 tgproxy.pink", width=150, height=38, corner_radius=10,
+                                 command=lambda: self._px_parse_preset("https://tgproxy.pink/"))
+        style_button(b_preset, primary=True)
+        b_preset.pack(side="left")
         brow = ctk.CTkFrame(f, fg_color="transparent")
         brow.pack(fill="x", padx=22, pady=(2, 6))
         b_chk = ctk.CTkButton(brow, text="🔍 Проверить все прокси", width=230, height=36, corner_radius=10,
@@ -1592,6 +1609,14 @@ class App(ctk.CTk):
                     self._px_refresh()
             self.after(0, show)
         threading.Thread(target=work, daemon=True).start()
+
+    def _px_parse_preset(self, url: str):
+        try:
+            self.e_px_site.delete(0, "end")
+            self.e_px_site.insert(0, url)
+        except Exception:
+            pass
+        self._px_parse()
 
     def _px_parse(self):
         url = self.e_px_site.get().strip()
@@ -1863,8 +1888,13 @@ class App(ctk.CTk):
         b.pack(side="left")
         self.lbl_warm_plan = ctk.CTkLabel(f, text="", font=("Segoe UI", 12), text_color=ACCENT)
         self.lbl_warm_plan.pack(anchor="w", padx=22)
-        self.txt_warm = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Consolas", 12))
-        self.txt_warm.pack(fill="both", expand=True, padx=22, pady=14)
+        lrow = ctk.CTkFrame(f, fg_color="transparent")
+        lrow.pack(fill="x", padx=22, pady=(10, 4))
+        ctk.CTkLabel(lrow, text="🖥 Лог прогрева", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(side="left")
+        ctk.CTkLabel(lrow, text="свежее сверху · обновляется сам каждые 4 секунды",
+                     font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
+        self.warm_log_box = ctk.CTkScrollableFrame(f, fg_color=BG, corner_radius=12, border_width=1, border_color="#263554")
+        self.warm_log_box.pack(fill="both", expand=True, padx=22, pady=(0, 14))
         self._warm_refresh()
 
     def _warm_refresh(self):
@@ -1904,17 +1934,51 @@ class App(ctk.CTk):
                     else:
                         self.lbl_warm_plan.configure(
                             text=f"Аккаунтов: {len(accs)} · прогрев пойдёт по очереди, между аккаунтами пауза")
-                    lines = []
-                    for lg in reversed(res.get("logs") or []):
-                        err = f" · {lg.get('error')}" if lg.get("error") else ""
-                        lines.append(f"{(lg.get('created_at') or '')[11:19]} · {lg.get('phone')} · {lg.get('action')} {lg.get('target') or ''} · {lg.get('status')}{err}")
-                    self.txt_warm.delete("1.0", "end")
-                    self.txt_warm.insert("1.0", "\n".join(lines) if lines else "Логов пока нет — запусти прогрев.")
-                    self.txt_warm.see("end")
+                    self._warm_render_logs(res.get("logs") or [])
                 if getattr(self, "current_tab", "") == "warmup":
                     self.after(4000, self._warm_refresh)
             self.after(0, show)
         threading.Thread(target=work, daemon=True).start()
+
+    _WARM_ACTION_META = {
+        "login": ("🔑 Вход", "#38bdf8"), "online": ("🟢 Онлайн", "#22c55e"),
+        "read": ("👁 Чтение", "#38bdf8"), "react": ("❤️ Реакция", "#f472b6"),
+        "subscribe": ("➕ Подписка", "#22c55e"), "subscribe_random": ("➕ Подписка", "#22c55e"),
+        "join_chat": ("💬 В чат", "#38bdf8"), "post": ("✍️ Пост", "#facc15"),
+        "saved_msg": ("📝 Избранное", "#facc15"), "chat_msg": ("💬 Чат", "#38bdf8"),
+        "chat": ("💬 Чат", "#38bdf8"), "dm": ("📩 Личка", "#facc15"),
+        "dialog": ("💬 Диалог", "#38bdf8"), "inter_account": ("🤝 Диалог своих", "#facc15"),
+        "profile": ("👤 Профиль", "#a78bfa"), "view_profile": ("👀 Профиль", "#a78bfa"),
+        "view": ("👀 Профиль", "#a78bfa"), "privacy": ("🔒 Приват", "#a78bfa"),
+        "finish": ("🏁 День готов", "#22c55e"), "floodwait": ("⏳ Пауза", "#facc15"),
+        "setup_profile": ("🪪 Профиль", "#a78bfa"), "critical": ("💥 Ошибка", "#ef4444"),
+        "skip": ("⏭ Пропуск", "#64748b"), "error": ("⚠️ Ошибка", "#ef4444"),
+    }
+
+    def _warm_render_logs(self, logs: list):
+        box = getattr(self, "warm_log_box", None)
+        if box is None:
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        if not logs:
+            ctk.CTkLabel(box, text="Логов пока нет — запусти прогрев, действия появятся здесь цветными строками.",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=12, pady=10)
+            return
+        for lg in logs:
+            status = str(lg.get("status") or "")
+            scol = OK if status == "ok" else (BAD if status == "error" else MUTED)
+            action = str(lg.get("action") or "")
+            alabel, acol = self._WARM_ACTION_META.get(action, (action or "—", MUTED))
+            row = ctk.CTkFrame(box, fg_color=CARD2, corner_radius=8)
+            row.pack(fill="x", pady=2, padx=4)
+            ctk.CTkLabel(row, text=str(lg.get("created_at") or "")[11:19], font=("Consolas", 10), text_color=MUTED).pack(side="left", padx=(10, 6), pady=5)
+            ctk.CTkLabel(row, text=alabel, font=("Segoe UI Semibold", 12), text_color=acol).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(row, text=str(lg.get("phone") or "—"), font=("Segoe UI", 12), text_color=TEXT).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(row, text=str(lg.get("target") or ""), font=("Segoe UI", 12), text_color=TEXT, wraplength=420, anchor="w").pack(side="left", fill="x", expand=True, padx=(0, 8))
+            if lg.get("error"):
+                ctk.CTkLabel(row, text=str(lg["error"])[:64], font=("Segoe UI", 11), text_color=BAD).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(row, text=f"[{status or '…'}]", font=("Consolas", 11), text_color=scol).pack(side="right", padx=(0, 10))
 
     def _warm_start(self):
         aid = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "_warm_sel") else None
@@ -1936,10 +2000,13 @@ class App(ctk.CTk):
         self.e_camp_handler = ctk.CTkEntry(f, placeholder_text="Handler username, напр. @myhandler", height=38, corner_radius=9)
         enable_paste(self.e_camp_handler)
         self.e_camp_handler.pack(fill="x", padx=22, pady=4)
-        self.camp_translit_var = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(f, text="🌐 Транслит: отправлять тексты латиницей (обход фильтров)",
-                        variable=self.camp_translit_var, fg_color=ACCENT,
-                        font=("Segoe UI", 12), text_color=TEXT).pack(anchor="w", padx=22, pady=(2, 6))
+        brow = ctk.CTkFrame(f, fg_color="transparent")
+        brow.pack(fill="x", padx=22, pady=(2, 6))
+        ctk.CTkLabel(brow, text="🌐 Обход фильтров:", font=("Segoe UI", 12), text_color=TEXT).pack(side="left")
+        self.camp_bypass_menu = ctk.CTkOptionMenu(brow, values=["Нет", "Транслит латиницей", "Символы (обход)"], width=220, height=36, corner_radius=9)
+        self.camp_bypass_menu.set("Символы (обход)")
+        self.camp_bypass_menu.pack(side="left", padx=8)
+        ctk.CTkLabel(brow, text="«Символы» = транслит + подмена букв + невидимые символы — как делаем мы", font=("Segoe UI", 11), text_color=MUTED).pack(side="left")
         ctk.CTkLabel(f, text="💾 Сохранившиеся тексты — кнопка «Вставить» добавит текст в кампанию:",
                      font=("Segoe UI Semibold", 12), text_color=TEXT).pack(anchor="w", padx=22, pady=(6, 2))
         self.camp_saved_box = ctk.CTkScrollableFrame(f, fg_color=CARD2, corner_radius=12, height=116)
@@ -2033,11 +2100,17 @@ class App(ctk.CTk):
             return
 
         def work():
-            res = self.api.create_campaign(name, handler, ids, texts,
-                                           bool(getattr(self, "camp_translit_var", None) and self.camp_translit_var.get()))
+            res = self.api.create_campaign(name, handler, ids, texts, self._camp_bypass_mode())
             self.after(0, lambda: (self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD),
                                    self._camp_refresh_list()))
         threading.Thread(target=work, daemon=True).start()
+
+    def _camp_bypass_mode(self) -> int:
+        try:
+            v = self.camp_bypass_menu.get()
+        except Exception:
+            return 0
+        return {"Транслит латиницей": 1, "Символы (обход)": 2}.get(v, 0)
 
     def _camp_load_saved(self):
         def work():
@@ -2098,11 +2171,11 @@ class App(ctk.CTk):
             self.toast("Добавь текст рассылки", BAD)
             return
         text = texts[0].replace("{handler}", self.e_camp_handler.get().strip())
-        translit_on = bool(self.camp_translit_var.get())
+        bypass_mode = self._camp_bypass_mode()
         self.toast("🧪 Отправляю тест…", ACCENT)
 
         def work():
-            res = self.api.campaign_test_send(ids[0], target, text, translit_on)
+            res = self.api.campaign_test_send(ids[0], target, text, bypass_mode)
             self.after(0, lambda: self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD))
         threading.Thread(target=work, daemon=True).start()
 

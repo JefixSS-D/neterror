@@ -22,3 +22,49 @@ def translit(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+# ---------------------------------------------------------- symbol bypass
+# "Как мы": translit + Cyrillic homoglyph swaps (identical look, breaks
+# keyword matching) + zero-width separators + rare leet substitutions.
+
+_HOMO = {
+    "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
+    "y": "у", "k": "к", "m": "м",
+    "A": "А", "B": "В", "E": "Е", "K": "К", "M": "М", "H": "Н",
+    "O": "О", "P": "Р", "C": "С", "T": "Т", "X": "Х",
+}
+_LEET = {"a": "@", "e": "3", "o": "0", "s": "$", "i": "1"}
+_ZWSP = "\u200b"
+
+
+def obfuscate(text: str, rng=None) -> str:
+    """Transliterated text passed through homoglyph/leet/zero-width bypass."""
+    import random as _random
+
+    rng = rng or _random
+    base = translit(text)
+    out: list[str] = []
+    for ch in base:
+        rep = ch
+        if ch.isalpha():
+            r = rng.random()
+            low = ch.lower()
+            if ch.islower() and low in _LEET and r < 0.06:
+                rep = _LEET[low]
+            elif ch in _HOMO and r < 0.55:
+                rep = _HOMO[ch]
+        out.append(rep)
+        if ch.isalpha() and rng.random() < 0.30:
+            out.append(_ZWSP)
+    return "".join(out)
+
+
+def apply_bypass(text: str, mode: int) -> str:
+    """mode: 0=off, 1=plain translit, 2=symbol bypass."""
+    mode = int(mode or 0)
+    if mode == 1:
+        return translit(text)
+    if mode == 2:
+        return obfuscate(text)
+    return text

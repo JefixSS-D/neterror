@@ -221,21 +221,31 @@ async def action_read(client, account_id):
 
 
 async def action_react(client, account_id):
-    """Реакция на случайный пост"""
+    """Реакция на случайный пост. Каналы часто разрешают лишь часть эмодзи —
+    пробуем выбранную, потом универсальные 👍/❤️/🔥; если каналу реакции
+    недоступны вовсе, пишем skip, а не error."""
     ch = random.choice(ALL_CHANNELS)
     try:
         entity = await client.get_entity(ch)
         async for msg in client.iter_messages(entity, limit=5):
             if msg.id:
-                emoji = random.choice(REACTIONS)
-                await client(SendReactionRequest(
-                    peer=entity,
-                    msg_id=msg.id,
-                    reaction=[ReactionEmoji(emoticon=emoji)]
-                ))
-                await db.log_warmup(account_id, "react", f"@{ch}", "ok")
-                print(f"[warmup] реакция {emoji} в @{ch}")
-                return True
+                candidates = [random.choice(REACTIONS), "👍", "❤️", "🔥"]
+                seen = set()
+                last_err = None
+                for emoji in candidates:
+                    if emoji in seen:
+                        continue
+                    seen.add(emoji)
+                    try:
+                        await client.send_reaction(entity, msg.id, emoji)
+                        await db.log_warmup(account_id, "react", f"@{ch}", "ok")
+                        print(f"[warmup] реакция {emoji} в @{ch}")
+                        return True
+                    except Exception as e:
+                        last_err = e
+                await db.log_warmup(account_id, "react", f"@{ch}", "skip",
+                                    str(last_err)[:120] if last_err else "reactions unavailable")
+                return False
         return False
     except Exception as e:
         await db.log_warmup(account_id, "react", f"@{ch}", "error", str(e))
@@ -263,10 +273,10 @@ async def action_view_profile(client, account_id):
         return False
 
 
-async def action_saved_msg(client, account_id):
-    """Сообщение в «Избранное»"""
+async def action_saved_msg(client, account_id, texts=None):
+    """Сообщение в «Избранное» (ИИ-тексты, если собраны; иначе шаблоны)"""
     try:
-        text = random.choice(SAVED_TEXTS)
+        text = random.choice(texts) if texts else random.choice(SAVED_TEXTS)
         await client.send_message("me", text)
         await db.log_warmup(account_id, "saved_msg", "me", "ok")
         print(f"[warmup] избранное: {text}")
@@ -313,8 +323,8 @@ async def _download_avatar(url: str, path: str):
         Path(path).write_bytes(r.content)
 
 
-async def _ai_chat_texts():
-    """Short natural group phrases: Cloudflare AI when configured, else templates."""
+async def _ai_batch_texts(desc: str, fallback: list, count: int = 4) -> list:
+    """Batch of natural warmup phrases from Cloudflare AI; templates on any failure."""
     try:
         from core.cloudflare_ai import ai_ready
 
@@ -322,10 +332,8 @@ async def _ai_chat_texts():
             from core.ai_message import generate_variants
 
             variants = await asyncio.wait_for(
-                generate_variants(
-                    "короткое нейтральное сообщение в обычный групповой чат: приветствие или живая реакция на общий разговор, без рекламы, ссылок и спама",
-                    count=4, style="естественно и разговорно, по-русски", intensity=0.05,
-                ),
+                generate_variants(desc, count=count,
+                                  style="естественно и разговорно, по-русски", intensity=0.05),
                 timeout=40,
             )
             clean = [str(v).strip() for v in (variants or []) if str(v).strip()]
@@ -333,7 +341,21 @@ async def _ai_chat_texts():
                 return clean
     except Exception:
         pass
-    return list(CHAT_TEXTS)
+    return list(fallback)
+
+
+async def _ai_chat_texts():
+    """Short natural group phrases: Cloudflare AI when configured, else templates."""
+    return await _ai_batch_texts(
+        "короткое нейтральное сообщение в обычный групповой чат: приветствие или живая реакция на общий разговор, без рекламы, ссылок и спама",
+        CHAT_TEXTS, count=4)
+
+
+async def _ai_saved_texts():
+    """Заметки в «Избранное» от ИИ (раньше были только шаблонные) — живые, разные."""
+    return await _ai_batch_texts(
+        "короткая заметка самому себе в Избранное: мысль, план на день, список дел, идея или короткая цитата — без рекламы и ссылок",
+        SAVED_TEXTS, count=5)
 
 
 async def action_inter_account(client, account_id, api_id, api_hash, me=None):
@@ -567,6 +589,7 @@ async def warmup_account(account_id):
         await asyncio.sleep(random.randint(10, 25))
 
         chat_texts = None
+        saved_texts = None
         for _ in range(limit):
             if actions >= limit or not actions_list:
                 break
@@ -583,7 +606,9 @@ async def warmup_account(account_id):
                 elif action_name == "view_profile":
                     ok = await action_view_profile(client, account_id)
                 elif action_name == "saved_msg":
-                    ok = await action_saved_msg(client, account_id)
+                    if saved_texts is None:
+                        saved_texts = await _ai_saved_texts()
+                    ok = await action_saved_msg(client, account_id, saved_texts)
                 elif action_name == "chat_msg":
                     if chat_texts is None:
                         chat_texts = await _ai_chat_texts()

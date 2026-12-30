@@ -408,19 +408,19 @@ class ClientAPI:
     def chats(self) -> dict:
         return self._req("GET", "/api/chats")
 
-    def create_campaign(self, name: str, handler: str, account_ids: list, texts: list, translit: bool = False) -> dict:
+    def create_campaign(self, name: str, handler: str, account_ids: list, texts: list, translit: int = 0) -> dict:
         return self._req("POST", "/api/campaigns/create", json={
             "name": name, "handler": handler, "account_ids": account_ids, "texts": texts,
-            "translit": bool(translit),
+            "translit": int(translit or 0),
         })
 
     def mail_texts(self) -> dict:
         return self._req("GET", "/api/campaigns/texts", timeout=20)
 
-    def campaign_test_send(self, account_id: int, target: str, text: str, translit: bool = False) -> dict:
+    def campaign_test_send(self, account_id: int, target: str, text: str, translit: int = 0) -> dict:
         return self._req("POST", "/api/campaigns/test-send", json={
             "account_id": int(account_id or 0), "target": target, "text": text,
-            "translit": bool(translit),
+            "translit": int(translit or 0),
         }, timeout=60)
 
     # --- proxies (per-account MTProto/SOCKS5) ---

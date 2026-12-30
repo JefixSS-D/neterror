@@ -123,6 +123,25 @@ async def core_startup():
         restart_bot(token)
         start_watchdog()
 
+    # Mailings live on the server: resume active campaigns after a restart
+    # (VPS/headless runs have no GUI to press "start" again).
+    try:
+        import aiosqlite
+
+        from config import DB_PATH
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            cur = await db.execute("SELECT id FROM campaigns WHERE status='active'")
+            active = [int(r[0]) for r in await cur.fetchall()]
+        if active:
+            import sender
+
+            for cid in active:
+                asyncio.create_task(sender.send_campaign(cid))
+            print(f"[core] возобновлено активных кампаний на сервере: {len(active)}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[core] авто-возобновление кампаний пропущено: {e}")
+
 
 @app.get("/health")
 async def health():
@@ -562,7 +581,7 @@ async def api_campaigns_create(request: Request):
         str(data.get("handler") or "").strip(),
         ",".join(str(i) for i in account_ids),
         ",".join(str(i) for i in template_ids),
-        translit=1 if data.get("translit") else 0,
+        translit=max(0, min(2, int(data.get("translit") or 0))),
     )
     await legacy_db.set_campaign_status(cid, "active")
     asyncio.create_task(sender.send_campaign(cid))
@@ -604,7 +623,7 @@ async def api_campaigns_test_send(request: Request):
         return JSONResponse({"ok": False, "error": "Укажи, кому отправить тест (@username или ID)"}, status_code=400)
     if not text:
         return JSONResponse({"ok": False, "error": "Добавь текст рассылки"}, status_code=400)
-    res = await sender.test_send(account_id, target, text, bool(data.get("translit")))
+    res = await sender.test_send(account_id, target, text, int(data.get("translit") or 0))
     if not res.get("ok"):
         return JSONResponse(res, status_code=400)
     return res

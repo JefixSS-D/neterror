@@ -150,9 +150,9 @@ async def proxy_for_account(account_id: int) -> dict | None:
 # ---------------------------------------------------------------- parsing
 
 _MTPROXY_RE = re.compile(
-    r"(?:https?://)?t\.me/proxy\?(?:[^\"'\s<>]*&)?server=([^&\s\"'<>]+)&port=(\d{1,5})&secret=([^&\s\"'<>]+)")
+    r"(?:(?:https?://)?t\.me/|tg://)proxy\?(?:[^\"'\s<>]*&)?server=([^&\s\"'<>]+)&port=(\d{1,5})&secret=([^&\s\"'<>]+)")
 _SOCKS_RE = re.compile(
-    r"(?:https?://)?t\.me/socks\?(?:[^\"'\s<>]*&)?server=([^&\s\"'<>]+)&port=(\d{1,5})"
+    r"(?:(?:https?://)?t\.me/|tg://)socks\?(?:[^\"'\s<>]*&)?server=([^&\s\"'<>]+)&port=(\d{1,5})"
     r"(?:&user=([^&\s\"'<>]*))?(?:&pass=([^&\s\"'<>]*))?")
 _SOCKS_URL_RE = re.compile(
     r"socks5?://(?:([^:@/\s\"'<>]+)(?::([^@/\s\"'<>]*))?@)?([A-Za-z0-9.-]+|\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})")
