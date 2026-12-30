@@ -31,8 +31,12 @@ jobs:
         id: build
         run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart main_desktop.py
 
+      - name: Verify bundled modules inside EXE
+        id: verify
+        run: python tools/verify_bundle.py dist/net_error_bot.exe
+
       - name: Publish GitHub Release
-        if: steps.build.outcome == 'success'
+        if: steps.build.outcome == 'success' && steps.verify.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.1
