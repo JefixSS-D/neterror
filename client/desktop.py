@@ -36,6 +36,79 @@ OK = "#4ade80"
 BAD = "#f87171"
 
 
+def _entry_paste(widget):
+    """Paste clipboard text into a Tk entry at the cursor (replacing selection)."""
+    try:
+        text = widget.clipboard_get()
+    except Exception:
+        return "break"
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = text.replace("\n", " ")
+    try:
+        if widget.selection_present():
+            widget.delete("sel.first", "sel.last")
+    except Exception:
+        pass
+    widget.insert("insert", text)
+    return "break"
+
+
+def _entry_copy(widget):
+    try:
+        if widget.selection_present():
+            widget.clipboard_clear()
+            widget.clipboard_append(widget.selection_get())
+    except Exception:
+        pass
+    return "break"
+
+
+def _entry_cut(widget):
+    _entry_copy(widget)
+    try:
+        if widget.selection_present():
+            widget.delete("sel.first", "sel.last")
+    except Exception:
+        pass
+    return "break"
+
+
+def _entry_select_all(widget):
+    try:
+        widget.selection_range(0, "end")
+        widget.icursor("end")
+    except Exception:
+        pass
+    return "break"
+
+
+def enable_paste(entry):
+    """Make Ctrl+V / Ctrl+Shift+V / Ctrl+C / Ctrl+X / Ctrl+A and right-click menu work."""
+    target = getattr(entry, "_entry", entry)  # CTkEntry wraps a real tk Entry
+
+    def _menu(event):
+        import tkinter as tk
+
+        menu = tk.Menu(target, tearoff=0)
+        menu.add_command(label="Вставить", command=lambda: _entry_paste(target))
+        menu.add_command(label="Копировать", command=lambda: _entry_copy(target))
+        menu.add_command(label="Вырезать", command=lambda: _entry_cut(target))
+        menu.add_separator()
+        menu.add_command(label="Выбрать всё", command=lambda: _entry_select_all(target))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    for seq in ("<Control-v>", "<Control-V>", "<Control-Shift-V>"):
+        target.bind(seq, lambda e: _entry_paste(e.widget))
+    target.bind("<Control-c>", lambda e: _entry_copy(e.widget))
+    target.bind("<Control-x>", lambda e: _entry_cut(e.widget))
+    target.bind("<Control-a>", lambda e: _entry_select_all(e.widget))
+    target.bind("<Button-3>", _menu)
+    return entry
+
+
 def style_button(btn, primary=False, danger=False):
     if danger:
         btn.configure(fg_color="#3b1720", hover_color="#5b1f2c", text_color=BAD,
@@ -168,9 +241,17 @@ class App(ctk.CTk):
                      font=("Segoe UI", 13), text_color=MUTED).pack(pady=(0, 24))
 
         self.e_login = ctk.CTkEntry(frame, placeholder_text="Логин", height=44, corner_radius=10)
+        self.e_login.insert(0, "JefwixSS")
         self.e_login.pack(fill="x", padx=44, pady=6)
-        self.e_pass = ctk.CTkEntry(frame, placeholder_text="Пароль", show="•", height=44, corner_radius=10)
-        self.e_pass.pack(fill="x", padx=44, pady=6)
+        enable_paste(self.e_login)
+        pass_row = ctk.CTkFrame(frame, fg_color="transparent")
+        pass_row.pack(fill="x", padx=44, pady=6)
+        self.e_pass = ctk.CTkEntry(pass_row, placeholder_text="Пароль", show="•", height=44, corner_radius=10)
+        self.e_pass.pack(side="left", fill="x", expand=True)
+        enable_paste(self.e_pass)
+        self.btn_pass_eye = ctk.CTkButton(pass_row, text="👁", width=44, height=44, corner_radius=10,
+                                          command=self.toggle_password_visibility)
+        self.btn_pass_eye.pack(side="left", padx=(8, 0))
         ctk.CTkLabel(frame, text=f"● Встроенный сервер запущен: {self.api.server}",
                      font=("Consolas", 11), text_color=OK).pack(pady=(8, 2))
         ctk.CTkLabel(frame, text=f"Твой HWID:  {self.api.hwid}",
@@ -187,6 +268,11 @@ class App(ctk.CTk):
         style_button(btn, primary=True)
         btn.pack(fill="x", padx=44, pady=(12, 24))
         self.e_login.focus()
+
+    def toggle_password_visibility(self):
+        showing = self.e_pass.cget("show") == ""
+        self.e_pass.configure(show="•" if showing else "")
+        self.btn_pass_eye.configure(text="👁" if showing else "🙈")
 
     def enable_tunnel(self):
         from client.local_server import start_quick_tunnel
@@ -322,8 +408,10 @@ class App(ctk.CTk):
         ctk.CTkLabel(d, text="🔑 Смена пароля", font=("Segoe UI Bold", 18), text_color=ACCENT).pack(pady=(20, 10))
         e_old = ctk.CTkEntry(d, placeholder_text="Старый пароль", show="•", height=40)
         e_old.pack(fill="x", padx=26, pady=4)
+        enable_paste(e_old)
         e_new = ctk.CTkEntry(d, placeholder_text="Новый пароль (мин. 8 символов)", show="•", height=40)
         e_new.pack(fill="x", padx=26, pady=4)
+        enable_paste(e_new)
         lbl = ctk.CTkLabel(d, text="", text_color=BAD)
         lbl.pack()
         def save():
@@ -411,6 +499,7 @@ class App(ctk.CTk):
         bar = ctk.CTkFrame(f, fg_color="transparent")
         bar.pack(fill="x", padx=22, pady=(0, 10))
         self.e_ai = ctk.CTkEntry(bar, placeholder_text="Напиши задачу ассистенту…", height=44, corner_radius=10)
+        enable_paste(self.e_ai)
         self.e_ai.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.e_ai.bind("<Return>", lambda _: self.send_ai())
         b = ctk.CTkButton(bar, text="Отправить", width=120, height=44, corner_radius=10, command=self.send_ai)
@@ -598,6 +687,7 @@ class App(ctk.CTk):
         ]):
             ctk.CTkLabel(f, text=label, font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22, pady=(12, 2))
             e = ctk.CTkEntry(f, height=38, corner_radius=9, show="•" if "Token" in label else None)
+            enable_paste(e)
             e.pack(fill="x", padx=22)
             entries[key] = e
 

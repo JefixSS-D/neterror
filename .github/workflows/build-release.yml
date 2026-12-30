@@ -43,14 +43,14 @@ jobs:
         if: steps.build.outcome == 'success' && steps.build_console.outcome == 'success' && steps.verify.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.4
-          name: net_error_bot v1.0.4
+          tag_name: v1.0.5
+          name: net_error_bot v1.0.5
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.4 — всё в одном .exe (без VPS и без домена)
+            net_error_bot v1.0.5 — всё в одном .exe (без VPS и без домена)
             ИСПРАВЛЕНО vs v1.0.3: падение uvicorn в оконном exe (Unable to configure formatter 'default' — не было консоли/stdout). Логи сервера теперь пишутся в server.log, таймер загрузки показывает «1 минута 5 секунд» и т.п.
             Экран теперь показывает живой этап загрузки и прошедшие секунды, ошибки пишутся в %LOCALAPPDATA%\net_error_bot\startup.log и показываются на экране.
             Перед запуском закройте старые процессы net_error_bot.exe в Диспетчер задач и кликайте ОДИН раз
@@ -59,5 +59,5 @@ jobs:
             - net_error_bot_console.exe — та же версия с консолью (для диагностики, если оконная молчит)
             - При запуске сам поднимает сервер, веб-панель, Telegram-бота и Cloudflare ИИ
             - data.db / sessions / ключи хранятся в скрытой папке AppData, не рядом с exe
-            - Вход: founder / NetError2026! (в настройках Cloudflare/TG задаётся всё остальное)
+            - Вход: JefwixSS / NetError2026! (в настройках Cloudflare/TG задаётся всё остальное)
             - HWID по железу, откат любого действия ИИ, панель прав, автообновление

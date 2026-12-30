@@ -32,6 +32,7 @@ ADMIN_FEATURES = set(FEATURES) - {"users_manage", "hwid_manage", "bot_manage"}
 USER_FEATURES = {"ai_message", "exe_access", "bot_access"}
 
 DEFAULT_ADMIN_PASSWORD = os.environ.get("FOUNDER_PASSWORD", "NetError2026!")
+FOUNDER_LOGIN = os.environ.get("FOUNDER_LOGIN", "JefwixSS")
 
 
 @asynccontextmanager
@@ -103,15 +104,23 @@ async def init_store() -> None:
         CREATE INDEX IF NOT EXISTS idx_ai_actions_created ON ai_actions(id DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(id DESC);
         """)
+        # Migration: installs from earlier builds seeded the founder as plain
+        # "founder" — rename that account to FOUNDER_LOGIN (password/HWID kept).
+        await db.execute(
+            """UPDATE panel_users SET login=?
+               WHERE role='founder' AND lower(login)='founder'
+                 AND NOT EXISTS (SELECT 1 FROM panel_users WHERE lower(login)=lower(?))""",
+            (FOUNDER_LOGIN, FOUNDER_LOGIN),
+        )
         cur = await db.execute("SELECT id FROM panel_users WHERE role='founder' LIMIT 1")
         if not await cur.fetchone():
             await db.execute(
                 """INSERT INTO panel_users
                    (login, password_hash, role, enabled, must_change_password, note)
                    VALUES (?, ?, 'founder', 1, 1, 'Первый вход: сменить пароль')""",
-                ("founder", hash_password(DEFAULT_ADMIN_PASSWORD)),
+                (FOUNDER_LOGIN, hash_password(DEFAULT_ADMIN_PASSWORD)),
             )
-            print(f"[auth] Создан основатель: founder / {DEFAULT_ADMIN_PASSWORD} (сменить при первом входе)")
+            print(f"[auth] Создан основатель: {FOUNDER_LOGIN} / {DEFAULT_ADMIN_PASSWORD} (сменить при первом входе)")
         await db.commit()
 
 
@@ -126,7 +135,7 @@ async def audit(user_id: int | None, action: str, detail: str = "") -> None:
 
 async def get_user_by_login(login: str) -> dict | None:
     async with conn() as db:
-        cur = await db.execute("SELECT * FROM panel_users WHERE login=?", (login.strip().lower(),))
+        cur = await db.execute("SELECT * FROM panel_users WHERE lower(login)=lower(?)", (login.strip(),))
         row = await cur.fetchone()
         return dict(row) if row else None
 
