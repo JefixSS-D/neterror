@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Аккаунты</h1>
+
+<form method="post" action="/accounts/login/start" style="margin-bottom: 24px; display: flex; gap: 8px; flex-wrap: wrap; align-items: end;">
+    <div>
+        <label style="margin-top: 0;">Номер телефона</label>
+        <input type="text" name="phone" placeholder="+375XXXXXXXXX" required style="max-width: 250px;">
+    </div>
+    <button type="submit">Войти в аккаунт</button>
+</form>
+
+<div class="actions">
+    <form method="post" action="/accounts/check-all-spam" style="display:inline">
+        <button type="submit" class="btn-secondary">Проверить все на спам-блок</button>
+    </form>
+</div>
+
+<table>
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>Телефон</th>
+            <th>Статус</th>
+            <th>Спам-блок</th>
+            <th>До</th>
+            <th>Отправлено</th>
+            <th>Действие</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for a in accounts %}
+        <tr>
+            <td>{{ a[0] }}</td>
+            <td>{{ a[1] }}</td>
+            <td class="{{ 'ok' if a[3]=='active' else 'err' }}">{{ a[3] }}</td>
+            <td class="{{ 'ok' if a[7]=='clean' else 'warn' if a[7]=='limited' else 'err' if a[7]=='banned' else '' }}">
+                {% if a[7] == 'clean' %}✅ Чист
+                {% elif a[7] == 'limited' %}⚠️ Ограничен
+                {% elif a[7] == 'banned' %}⛔ Забанен
+                {% elif a[7] == 'error' %}❌ Ошибка
+                {% else %}— Не проверен{% endif %}
+            </td>
+            <td>{{ a[6] or '—' }}</td>
+            <td>{{ a[4] }}</td>
+            <td>
+                <form method="post" action="/accounts/{{ a[0] }}/check-spam" style="display:inline">
+                    <button type="submit" style="padding: 4px 10px; font-size: 12px;">Проверить спам</button>
+                </form>
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">Аккаунтов нет. Добавь первый через форму выше.</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

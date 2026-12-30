@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Вход в аккаунт</h1>
+<p style="color: var(--text-dim); margin-bottom: 20px;">Номер: <strong>{{ phone }}</strong></p>
+<p style="color: var(--text-dim); margin-bottom: 20px;">Код отправлен в Telegram. Введи его ниже.</p>
+
+{% if error %}
+<div style="background: rgba(248,113,113,0.1); border: 1px solid var(--err); padding: 12px; border-radius: 8px; margin-bottom: 16px; color: var(--err);">
+    {{ error }}
+</div>
+{% endif %}
+
+<form method="post" action="/accounts/login/code">
+    <input type="hidden" name="phone" value="{{ phone }}">
+    <label>Код из Telegram</label>
+    <input type="text" name="code" placeholder="12345" required autofocus autocomplete="off">
+    <button type="submit">Войти</button>
+</form>
+{% endblock %}

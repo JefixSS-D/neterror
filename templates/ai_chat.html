@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>🤖 Чат с ИИ (управление файлами)</h1>
+
+<div id="chat" style="background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; min-height: 400px; max-height: 600px; overflow-y: auto; margin-bottom: 20px;">
+    <div id="messages"></div>
+</div>
+
+<form id="chatForm" style="display: flex; gap: 8px;">
+    <input type="text" id="userInput" placeholder="Например: покажи список файлов" style="flex: 1; max-width: none;" autofocus>
+    <button type="submit" id="sendBtn">Отправить</button>
+</form>
+
+<div style="margin-top: 20px; padding: 16px; background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border);">
+    <strong>Примеры команд:</strong>
+    <ul style="margin-top: 8px; padding-left: 20px; color: var(--text-dim);">
+        <li>Покажи список файлов в корне</li>
+        <li>Прочитай файл config.py</li>
+        <li>Создай файл test.py с содержимым print('hello')</li>
+        <li>Удали файл test.py</li>
+        <li>Переименуй old.py в new.py</li>
+        <li>Создай папку backup</li>
+    </ul>
+</div>
+
+<script>
+const chat = document.getElementById('chat');
+const messages = document.getElementById('messages');
+const form = document.getElementById('chatForm');
+const input = document.getElementById('userInput');
+const sendBtn = document.getElementById('sendBtn');
+
+// История
+let history = [];
+
+function addMessage(text, isUser = false) {
+    const div = document.createElement('div');
+    div.style.cssText = `
+        padding: 12px 16px;
+        margin: 8px 0;
+        border-radius: 10px;
+        background: ${isUser ? 'var(--accent)' : 'var(--bg-hover)'};
+        color: ${isUser ? '#fff' : 'var(--text)'};
+        max-width: 80%;
+        margin-left: ${isUser ? 'auto' : '0'};
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 13px;
+    `;
+    div.textContent = text;
+    messages.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+}
+
+form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    
+    addMessage(text, true);
+    history.push({role: "user", content: text});
+    input.value = '';
+    input.disabled = true;
+    sendBtn.disabled = true;
+    sendBtn.textContent = '⏳ Думаю...';
+    
+    try {
+        const resp = await fetch('/ai-chat/send', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({message: text, history: history.slice(-6)})
+        });
+        const data = await resp.json();
+        addMessage(data.response, false);
+        history.push({role: "assistant", content: data.response});
+    } catch (err) {
+        addMessage('❌ Ошибка: ' + err.message, false);
+    } finally {
+        input.disabled = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = 'Отправить';
+        input.focus();
+    }
+});
+
+addMessage('Привет! Я умею управлять файлами проекта. Спроси что-нибудь.', false);
+</script>
+{% endblock %}

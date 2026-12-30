@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Шаблоны текста</h1>
+
+<form method="post" action="/templates/add">
+    <textarea name="text" rows="3" placeholder="🎁 За подарком сюда: {handler}" required></textarea>
+    <button type="submit">Добавить</button>
+</form>
+
+<table>
+    <thead>
+        <tr><th>ID</th><th>Текст</th><th>Активен</th><th>Создан</th></tr>
+    </thead>
+    <tbody>
+        {% for t in templates %}
+        <tr>
+            <td>{{ t[0] }}</td>
+            <td>{{ t[1] }}</td>
+            <td class="{{ 'ok' if t[2] else 'err' }}">{{ 'да' if t[2] else 'нет' }}</td>
+            <td>{{ t[3] }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

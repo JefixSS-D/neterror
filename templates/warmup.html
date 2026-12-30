@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Прогрев аккаунтов</h1>
+
+<div class="actions" style="margin-bottom: 20px;">
+    <form method="post" action="/warmup/run-all" style="display:inline">
+        <button type="submit">Прогреть все активные</button>
+    </form>
+    <a href="/warmup/logs" class="btn">📋 Посмотреть логи</a>
+</div>
+
+<table>
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>Телефон</th>
+            <th>День</th>
+            <th>Действий</th>
+            <th>Статус</th>
+            <th>КД до</th>
+            <th>Последнее</th>
+            <th>Действие</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for w in warmups %}
+        <tr>
+            <td>{{ w.id }}</td>
+            <td>{{ w.phone }}</td>
+            <td>{{ w.day }} / 7</td>
+            <td>{{ w.actions }}</td>
+            <td class="{{ 'ok' if w.warm_status=='warmed' else '' }}">{{ w.warm_status }}</td>
+            <td class="{{ 'ok' if w.can_warmup else 'warn' }}">{{ w.cooldown_text }}</td>
+            <td>{{ w.last_action or '—' }}</td>
+            <td>
+                {% if w.can_warmup %}
+                <form method="post" action="/warmup/{{ w.id }}/run" style="display:inline">
+                    <button type="submit" style="padding: 4px 10px; font-size: 12px;">Прогреть</button>
+                </form>
+                {% else %}
+                <button type="button" disabled style="padding: 4px 10px; font-size: 12px; opacity: 0.5; cursor: not-allowed;">
+                    ⏳ КД
+                </button>
+                {% endif %}
+            </td>
+        </tr>
+        {% else %}
+        <tr>
+            <td colspan="8" class="empty">
+                Аккаунтов нет. Добавь их в разделе <a href="/accounts">Аккаунты</a>.
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
+<h2 style="margin-top: 30px;">Что делает прогрев</h2>
+<ul>
+    <li>Устанавливает имя, фамилию, био</li>
+    <li>Устанавливает @username</li>
+    <li>Устанавливает день рождения</li>
+    <li>Ставит аватарку</li>
+    <li>Скрывает номер телефона, активность, пересылку, звонки</li>
+    <li>Подписывается на каналы с проверкой</li>
+    <li>Читает ленту каналов</li>
+    <li><strong>КД 24 часа</strong> между прогревами</li>
+</ul>
+
+<h2>Лимиты по дням</h2>
+<table>
+    <thead>
+        <tr>
+            <th>День</th>
+            <th>Лимит действий</th>
+            <th>Лимит рассылки</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr><td>1 (cold)</td><td>5</td><td>3</td></tr>
+        <tr><td>2</td><td>8</td><td>5</td></tr>
+        <tr><td>3</td><td>12</td><td>8</td></tr>
+        <tr><td>4</td><td>18</td><td>12</td></tr>
+        <tr><td>5</td><td>25</td><td>18</td></tr>
+        <tr><td>6</td><td>30</td><td>25</td></tr>
+        <tr><td>7+ (warmed)</td><td>30</td><td>30</td></tr>
+    </tbody>
+</table>
+{% endblock %}

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Настройки</h1>
+
+<form method="post" action="/settings/save">
+    <label>API_ID</label>
+    <input type="text" name="api_id" value="{{ settings.api_id }}">
+
+    <label>API_HASH</label>
+    <input type="text" name="api_hash" value="{{ settings.api_hash }}">
+
+    <label>Handler Username</label>
+    <input type="text" name="handler_username" value="{{ settings.handler_username }}">
+
+    <label>Delay MIN (сек)</label>
+    <input type="number" name="delay_min" value="{{ settings.delay_min }}">
+
+    <label>Delay MAX (сек)</label>
+    <input type="number" name="delay_max" value="{{ settings.delay_max }}">
+
+    <label>Groq API Key (для ИИ-поиска чатов)</label>
+    <input type="text" name="groq_api_key" value="{{ settings.groq_api_key }}" placeholder="kyma-...">
+
+    <label>Groq Proxy URL (Kyma / другой OpenAI-совместимый)</label>
+    <input type="text" name="groq_proxy_url" value="{{ settings.groq_proxy_url }}" placeholder="https://kymaapi.com/v1">
+
+    <label>Чаты для парсинга (по одному в строке)</label>
+    <textarea name="target_chats" rows="15">{{ settings.target_chats }}</textarea>
+
+    <label>Ключи поиска (по одному в строке)</label>
+    <textarea name="search_keywords" rows="10">{{ settings.search_keywords }}</textarea>
+
+    <button type="submit">Сохранить</button>
+</form>
+{% endblock %}

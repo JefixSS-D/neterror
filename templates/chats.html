@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Чаты</h1>
+
+<div class="actions">
+    <form method="post" action="/chats/parse" style="display:inline">
+        <button type="submit">Запустить парсинг</button>
+    </form>
+    <form method="post" action="/chats/search" style="display:inline">
+        <input type="text" name="keyword" placeholder="ключ">
+        <button type="submit">Найти</button>
+    </form>
+    <form method="post" action="/ai/find-chats" style="display:inline">
+        <button type="submit" class="btn-secondary">🧠 ИИ-поиск</button>
+    </form>
+    <form method="post" action="/ai/find-and-add" style="display:inline">
+        <button type="submit" class="btn-secondary">🧠 ИИ-поиск + добавить</button>
+    </form>
+</div>
+
+<table>
+    <thead>
+        <tr><th>ID</th><th>Chat ID</th><th>Название</th><th>Username</th><th>Тип</th><th>Участников</th><th>Спарсен</th></tr>
+    </thead>
+    <tbody>
+        {% for c in chats %}
+        <tr>
+            <td>{{ c[0] }}</td>
+            <td>{{ c[1] }}</td>
+            <td>{{ c[2] }}</td>
+            <td>{{ c[3] or '—' }}</td>
+            <td>{{ c[4] or '—' }}</td>
+            <td>{{ c[5] }}</td>
+            <td class="{{ 'ok' if c[6] else 'err' }}">{{ 'да' if c[6] else 'нет' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">Чатов нет</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

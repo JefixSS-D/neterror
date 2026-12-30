@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Runtime data — never commit accounts, sessions or local DB
+data.db
+*.db
+sessions/
+*.session
+*.session-journal
+media/
+
+.env
+*.log

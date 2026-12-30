@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Логи прогрева</h1>
+
+<form method="get" action="/warmup/logs" style="margin-bottom: 16px; display: flex; gap: 8px;">
+    <select name="account_id" style="max-width: 300px; padding: 6px;">
+        <option value="">Все аккаунты</option>
+        {% for a in accounts %}
+        <option value="{{ a[0] }}" {% if selected_account == a[0] %}selected{% endif %}>
+            ID {{ a[0] }} — {{ a[1] }} ({{ a[2] }})
+        </option>
+        {% endfor %}
+    </select>
+    <button type="submit">Фильтр</button>
+    {% if selected_account %}
+    <a href="/warmup/logs" class="btn" style="background:#444; color:#fff;">Сброс</a>
+    {% endif %}
+</form>
+
+<table>
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>Аккаунт</th>
+            <th>Действие</th>
+            <th>Цель</th>
+            <th>Статус</th>
+            <th>Ошибка</th>
+            <th>Время</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for l in logs %}
+        <tr>
+            <td>{{ l[0] }}</td>
+            <td>{{ l[1] }}</td>
+            <td>{{ l[2] }}</td>
+            <td>{{ l[3] or '—' }}</td>
+            <td class="{{ 'ok' if l[4]=='ok' else 'err' }}">{{ l[4] }}</td>
+            <td>{{ l[5] or '—' }}</td>
+            <td>{{ l[6] }}</td>
+        </tr>
+        {% else %}
+        <tr>
+            <td colspan="7" style="text-align: center; color: #888;">Логов пока нет</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
+<h2 style="margin-top: 30px;">Что означают действия</h2>
+<table>
+    <thead>
+        <tr><th>Действие</th><th>Что произошло</th></tr>
+    </thead>
+    <tbody>
+        <tr><td><code>start</code></td><td>Начало сессии прогрева</td></tr>
+        <tr><td><code>login</code></td><td>Аккаунт залогинен в Telegram</td></tr>
+        <tr><td><code>profile_name</code></td><td>Установлено имя + фамилия + био</td></tr>
+        <tr><td><code>username</code></td><td>Установлен @username</td></tr>
+        <tr><td><code>birthday</code></td><td>Установлен день рождения</td></tr>
+        <tr><td><code>profile_avatar</code></td><td>Установлена аватарка</td></tr>
+        <tr><td><code>privacy_phone</code></td><td>Номер скрыт</td></tr>
+        <tr><td><code>privacy_last_seen</code></td><td>Последнее посещение скрыто</td></tr>
+        <tr><td><code>privacy_forwards</code></td><td>Пересылка сообщений запрещена</td></tr>
+        <tr><td><code>privacy_calls</code></td><td>Звонки запрещены</td></tr>
+        <tr><td><code>subscribe</code></td><td>Подписка на канал</td></tr>
+        <tr><td><code>read</code></td><td>Просмотр ленты канала</td></tr>
+        <tr><td><code>finish</code></td><td>Конец сессии, переход на следующий день</td></tr>
+        <tr><td><code>critical</code></td><td>Критическая ошибка</td></tr>
+    </tbody>
+</table>
+{% endblock %}

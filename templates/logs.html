@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Логи рассылки</h1>
+
+<table>
+    <thead>
+        <tr><th>ID</th><th>Аккаунт</th><th>Юзер</th><th>Текст</th><th>Статус</th><th>Ошибка</th><th>Время</th></tr>
+    </thead>
+    <tbody>
+        {% for l in logs %}
+        <tr>
+            <td>{{ l[0] }}</td>
+            <td>{{ l[1] }}</td>
+            <td>{{ l[2] }}</td>
+            <td>{{ l[3][:60] }}</td>
+            <td class="{{ 'ok' if l[4]=='ok' else 'err' }}">{{ l[4] }}</td>
+            <td>{{ l[5] or '—' }}</td>
+            <td>{{ l[6] }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

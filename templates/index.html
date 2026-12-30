@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Дашборд</h1>
+
+<div class="cards">
+    <div class="card">
+        <h3>Чатов в базе</h3>
+        <p class="big">{{ chats|length }}</p>
+    </div>
+    <div class="card">
+        <h3>Юзеров в очереди</h3>
+        <p class="big">{{ users|length }}</p>
+    </div>
+    <div class="card">
+        <h3>Последних логов</h3>
+        <p class="big">{{ logs|length }}</p>
+    </div>
+</div>
+
+<h2>Последние логи</h2>
+<table>
+    <thead>
+        <tr><th>ID</th><th>Аккаунт</th><th>Юзер</th><th>Текст</th><th>Статус</th><th>Время</th></tr>
+    </thead>
+    <tbody>
+        {% for log in logs %}
+        <tr>
+            <td>{{ log[0] }}</td>
+            <td>{{ log[1] }}</td>
+            <td>{{ log[2] }}</td>
+            <td>{{ log[3][:50] }}</td>
+            <td class="{{ 'ok' if log[4]=='ok' else 'err' }}">{{ log[4] }}</td>
+            <td>{{ log[6] }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

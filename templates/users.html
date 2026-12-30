@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>База участников</h1>
+
+<form method="get" action="/users/search" style="margin-bottom: 16px; display: flex; gap: 8px;">
+    <input type="text" name="q" value="{{ q or '' }}" placeholder="Поиск: @username, имя, источник..." style="max-width: 400px;">
+    <button type="submit">Найти</button>
+    {% if q %}
+    <a href="/users" class="btn" style="background:#444; color:#fff;">Сброс</a>
+    {% endif %}
+</form>
+
+<form method="post" action="/users/add" style="margin-bottom: 20px; display: flex; gap: 8px; flex-wrap: wrap;">
+    <input type="text" name="username" placeholder="@username (обязательно)" required style="max-width: 250px;">
+    <input type="text" name="first_name" placeholder="Имя (необязательно)" style="max-width: 200px;">
+    <input type="text" name="last_name" placeholder="Фамилия (необязательно)" style="max-width: 200px;">
+    <button type="submit">Добавить</button>
+</form>
+
+<div class="actions">
+    <a href="/users/export" class="btn">Экспорт CSV</a>
+    <span>
+        {% if q %}Найдено: {{ total }}{% else %}Всего в очереди: {{ total }}{% endif %}
+    </span>
+</div>
+
+<table>
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>User ID</th>
+            <th>Username</th>
+            <th>Имя</th>
+            <th>Фамилия</th>
+            <th>Источник</th>
+            <th>Отправлено</th>
+            <th>Действие</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for u in users %}
+        <tr>
+            <td>{{ u[0] }}</td>
+            <td>{{ u[1] }}</td>
+            <td>@{{ u[2] }}</td>
+            <td>{{ u[3] }}</td>
+            <td>{{ u[4] }}</td>
+            <td>{{ u[5] }}</td>
+            <td class="{{ 'ok' if u[6] else 'err' }}">{{ 'да' if u[6] else 'нет' }}</td>
+            <td>
+                <form method="post" action="/users/{{ u[1] }}/send" style="display:inline">
+                    <button type="submit" style="padding: 4px 10px; font-size: 12px;">Отправить</button>
+                </form>
+            </td>
+        </tr>
+        {% else %}
+        <tr>
+            <td colspan="8" style="text-align: center; color: #888;">
+                {% if q %}Ничего не найдено по запросу «{{ q }}»{% else %}База пуста{% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
+{% if total_pages > 1 %}
+<div style="margin-top: 20px; text-align: center;">
+    {% if page > 1 %}
+    <a href="{{ '/users/search' if q else '/users' }}?{% if q %}q={{ q }}&{% endif %}page={{ page - 1 }}" class="btn">← Назад</a>
+    {% endif %}
+    <span style="margin: 0 15px;">Страница {{ page }} из {{ total_pages }} (всего {{ total }})</span>
+    {% if page < total_pages %}
+    <a href="{{ '/users/search' if q else '/users' }}?{% if q %}q={{ q }}&{% endif %}page={{ page + 1 }}" class="btn">Вперёд →</a>
+    {% endif %}
+</div>
+
+<div style="margin-top: 15px; text-align: center;">
+    <form method="get" action="{{ '/users/search' if q else '/users' }}" style="display:inline">
+        {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+        <label>Перейти на страницу:</label>
+        <input type="number" name="page" min="1" max="{{ total_pages }}" value="{{ page }}" style="width: 80px; display: inline-block;">
+        <button type="submit">ОК</button>
+    </form>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Кампании</h1>
+
+<form method="post" action="/campaigns/create">
+    <label>Название</label>
+    <input type="text" name="name" required>
+
+    <label>Handler Username (куда ведём)</label>
+    <input type="text" name="handler" placeholder="@your_handler" required>
+
+    <label>ID аккаунтов (через запятую)</label>
+    <input type="text" name="account_ids" placeholder="1,2,3" required>
+
+    <label>ID шаблонов (через запятую)</label>
+    <input type="text" name="template_ids" placeholder="1,2" required>
+
+    <button type="submit">Создать кампанию</button>
+</form>
+
+<table>
+    <thead>
+        <tr><th>ID</th><th>Название</th><th>Handler</th><th>Статус</th><th>Создана</th><th>Действия</th></tr>
+    </thead>
+    <tbody>
+        {% for c in campaigns %}
+        <tr>
+            <td>{{ c[0] }}</td>
+            <td>{{ c[1] }}</td>
+            <td>{{ c[2] }}</td>
+            <td class="{{ 'ok' if c[5]=='active' else 'err' }}">{{ c[5] }}</td>
+            <td>{{ c[6] }}</td>
+            <td>
+                <form method="post" action="/campaigns/{{ c[0] }}/start" style="display:inline">
+                    <button type="submit">Старт</button>
+                </form>
+                <form method="post" action="/campaigns/{{ c[0] }}/stop" style="display:inline">
+                    <button type="submit">Стоп</button>
+                </form>
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

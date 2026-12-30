@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Входящие от обработчика</h1>
+
+<table>
+    <thead>
+        <tr><th>ID</th><th>User ID</th><th>Username</th><th>Сообщение</th><th>Кампания</th><th>Статус</th><th>Время</th></tr>
+    </thead>
+    <tbody>
+        {% for i in incoming %}
+        <tr>
+            <td>{{ i[0] }}</td>
+            <td>{{ i[1] }}</td>
+            <td>@{{ i[2] }}</td>
+            <td>{{ i[3][:60] }}</td>
+            <td>{{ i[4] or '—' }}</td>
+            <td class="{{ 'ok' if i[5]=='new' else '' }}">{{ i[5] }}</td>
+            <td>{{ i[6] }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}
