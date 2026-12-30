@@ -53,78 +53,156 @@ LOG_KIND_META = {
 SPAM_DOT = {"clean": "🟢", "limited": "🟡", "banned": "🔴", "unknown": "⚪"}
 
 
-def _entry_paste(widget):
-    """Paste clipboard text into a Tk entry at the cursor (replacing selection)."""
+def _widget_class(widget) -> str:
     try:
-        text = widget.clipboard_get()
+        return str(widget.winfo_class() or "")
+    except Exception:
+        return ""
+
+
+def _paste_into(widget, text: str):
+    """Insert clipboard text: Text keeps newlines, Entry is single-line.
+    For CTkEntry the placeholder must be cleared through the wrapper,
+    otherwise pasted text mixes with placeholder text and disappears."""
+    cls = _widget_class(widget)
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if cls == "Text":
+        text = text.strip("\n")
+        try:
+            if widget.selection_present():
+                widget.delete("sel.first", "sel.last")
+        except Exception:
+            pass
+        try:
+            widget.insert("insert", text)
+            widget.see("insert")
+        except Exception:
+            pass
+        return
+    text = text.strip().replace("\n", " ")
+    master = getattr(widget, "master", None)
+    try:
+        if master is not None and getattr(master, "_placeholder_text_active", False):
+            master.delete(0, "end")
+    except Exception:
+        pass
+    try:
+        if widget.selection_present():
+            widget.delete("sel.first", "sel.last")
+    except Exception:
+        pass
+    try:
+        if master is not None and getattr(master, "_entry", None) is widget:
+            master.insert("insert", text)  # CTkEntry.insert handles placeholder state
+        else:
+            widget.insert("insert", text)
+    except Exception:
+        try:
+            widget.insert("insert", text)
+        except Exception:
+            pass
+
+
+def _paste_event(event):
+    try:
+        text = event.widget.clipboard_get()
     except Exception:
         return "break"
-    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    text = text.replace("\n", " ")
-    try:
-        if widget.selection_present():
-            widget.delete("sel.first", "sel.last")
-    except Exception:
-        pass
-    widget.insert("insert", text)
+    _paste_into(event.widget, text)
     return "break"
 
 
-def _entry_copy(widget):
+def _copy_event(event):
+    w = event.widget
     try:
-        if widget.selection_present():
-            widget.clipboard_clear()
-            widget.clipboard_append(widget.selection_get())
+        if w.selection_present():
+            w.clipboard_clear()
+            w.clipboard_append(w.selection_get())
     except Exception:
         pass
     return "break"
 
 
-def _entry_cut(widget):
-    _entry_copy(widget)
+def _cut_event(event):
+    w = event.widget
+    _copy_event(event)
     try:
-        if widget.selection_present():
-            widget.delete("sel.first", "sel.last")
+        if w.selection_present():
+            w.delete("sel.first", "sel.last")
     except Exception:
         pass
     return "break"
 
 
-def _entry_select_all(widget):
+def _select_all_event(event):
+    w = event.widget
     try:
-        widget.selection_range(0, "end")
-        widget.icursor("end")
+        w.selection_range(0, "end")
+        w.icursor("end")
     except Exception:
         pass
     return "break"
+
+
+class _FakeEv:
+    def __init__(self, widget):
+        self.widget = widget
+
+
+def _clipboard_text(widget):
+    try:
+        return widget.clipboard_get()
+    except Exception:
+        return ""
+
+
+def _text_menu_event(event):
+    import tkinter as tk
+
+    w = event.widget
+    menu = tk.Menu(w, tearoff=0)
+    menu.add_command(label="Вставить", command=lambda: _paste_into(w, _clipboard_text(w)))
+    menu.add_command(label="Копировать", command=lambda: _copy_event(_FakeEv(w)))
+    menu.add_command(label="Вырезать", command=lambda: _cut_event(_FakeEv(w)))
+    menu.add_separator()
+    menu.add_command(label="Выбрать всё", command=lambda: _select_all_event(_FakeEv(w)))
+    try:
+        menu.tk_popup(event.x_root, event.y_root)
+    finally:
+        menu.grab_release()
+    return "break"
+
+
+_PASTE_INSTALLED = False
+
+
+def install_global_paste(root):
+    """Ctrl+V/C/X/A + right-click menu for EVERY Entry/Text widget in the
+    app via class bindings — customtkinter inner widgets, dialogs and
+    separate tab windows created later included."""
+    global _PASTE_INSTALLED
+    if _PASTE_INSTALLED or root is None:
+        return
+    try:
+        for cls in ("Entry", "Text"):
+            for seq in ("<Control-v>", "<Control-V>", "<Control-Shift-V>"):
+                root.bind_class(cls, seq, _paste_event)
+            root.bind_class(cls, "<Control-c>", _copy_event)
+            root.bind_class(cls, "<Control-x>", _cut_event)
+            root.bind_class(cls, "<Control-a>", _select_all_event)
+            root.bind_class(cls, "<Button-3>", _text_menu_event)
+        _PASTE_INSTALLED = True
+    except Exception:
+        pass
 
 
 def enable_paste(entry):
-    """Make Ctrl+V / Ctrl+Shift+V / Ctrl+C / Ctrl+X / Ctrl+A and right-click menu work."""
-    target = getattr(entry, "_entry", entry)  # CTkEntry wraps a real tk Entry
-
-    def _menu(event):
-        import tkinter as tk
-
-        menu = tk.Menu(target, tearoff=0)
-        menu.add_command(label="Вставить", command=lambda: _entry_paste(target))
-        menu.add_command(label="Копировать", command=lambda: _entry_copy(target))
-        menu.add_command(label="Вырезать", command=lambda: _entry_cut(target))
-        menu.add_separator()
-        menu.add_command(label="Выбрать всё", command=lambda: _entry_select_all(target))
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
-
-    for seq in ("<Control-v>", "<Control-V>", "<Control-Shift-V>"):
-        target.bind(seq, lambda e: _entry_paste(e.widget))
-    target.bind("<Control-c>", lambda e: _entry_copy(e.widget))
-    target.bind("<Control-x>", lambda e: _entry_cut(e.widget))
-    target.bind("<Control-a>", lambda e: _entry_select_all(e.widget))
-    target.bind("<Button-3>", _menu)
+    """Legacy per-widget helper: now just ensures the global bindings."""
+    try:
+        install_global_paste(entry.winfo_toplevel())
+    except Exception:
+        pass
     return entry
-
 
 def style_button(btn, primary=False, danger=False):
     if danger:
@@ -167,6 +245,9 @@ class App(ctk.CTk):
         self.geometry("1180x760")
         self.minsize(980, 640)
         self.configure(fg_color=BG)
+        install_global_paste(self)  # Ctrl+V/C/X/A everywhere, incl. dialogs
+        self._win_cache: dict = {}
+        self._tab_cache: dict = {}
         self.api = None  # created after the embedded server is up (see _boot)
         self.tunnel_url = ""
         self.tunnel_proc = None
@@ -347,6 +428,10 @@ class App(ctk.CTk):
     # MAIN SHELL
     # ------------------------------------------------------------------
     def _clear(self):
+        # Logout/login rebuilds the whole UI: forget cached tab frames and
+        # separate tab windows (they are destroyed with the root children).
+        self._win_cache = {}
+        self._tab_cache = {}
         for w in self.winfo_children():
             w.destroy()
 
@@ -389,6 +474,7 @@ class App(ctk.CTk):
             ("settings", "⚙️  Cloudflare / TG"),
             ("update", "⬆️  Обновление"),
         ]
+        self._tab_titles: dict = {}
         for key, label in items:
             if key.startswith("__sep"):
                 ctk.CTkLabel(sidebar, text=label, font=("Segoe UI Bold", 10), text_color=MUTED,
@@ -399,6 +485,7 @@ class App(ctk.CTk):
             style_button(b)
             b.pack(fill="x", padx=14, pady=3)
             self.nav_buttons[key] = b
+            self._tab_titles[key] = label.strip()
 
         ctk.CTkButton(sidebar, text="🔑  Сменить пароль", height=38, corner_radius=10,
                       command=self.change_password_dialog).pack(fill="x", padx=14, pady=(14, 4))
@@ -539,14 +626,17 @@ class App(ctk.CTk):
     def toast(self, text: str, color: str = OK):
         self.lbl_conn.configure(text=text[:90], text_color=color)
 
-    # Tabs are built ONCE and cached (frame hidden/shown afterwards):
-    # rebuilding every widget on each click was slow and wasteful.
+    # Tabs: dashboard lives in the main window; every other section opens
+    # in its OWN window inside the same program (several can stay open).
+    # Windows/frames are cached: clicking again focuses the existing one,
+    # closing removes it from the cache so reopening rebuilds fresh.
     _TAB_REFRESH = {
         "dashboard": "_dash_refresh", "accounts": "_acc_refresh_accounts",
         "warmup": "_warm_refresh", "campaigns": "_camp_refresh_list",
         "parsing": "_parse_refresh", "bot": "refresh_bot_status",
         "monitor": "_mon_refresh_all", "aichat": "_aichat_load_accounts",
     }
+    _REBUILD_ON_SHOW = {"users"}  # toggling a user calls show_tab to refresh
 
     def show_tab(self, key: str):
         self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
@@ -554,6 +644,21 @@ class App(ctk.CTk):
         self.current_tab = key
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
+        if key == "dashboard":
+            self._show_dashboard_frame()
+        else:
+            self._open_tab_window(key)
+
+    def _run_tab_hook(self, key: str):
+        hook_name = self._TAB_REFRESH.get(key)
+        hook = getattr(self, hook_name, None) if hook_name else None
+        if hook:
+            try:
+                hook()
+            except Exception:
+                pass
+
+    def _show_dashboard_frame(self):
         cache = getattr(self, "_tab_cache", None)
         if cache is None:
             cache = self._tab_cache = {}
@@ -562,26 +667,92 @@ class App(ctk.CTk):
                 fr.grid_remove()
             except Exception:
                 pass
-        frame = cache.get(key)
+        frame = cache.get("dashboard")
         if frame is not None:
-            frame.grid(row=0, column=0, sticky="nsew")
-            hook_name = self._TAB_REFRESH.get(key)
-            hook = getattr(self, hook_name, None) if hook_name else None
-            if hook:
-                try:
-                    hook()
-                except Exception:
-                    pass
-            return
+            try:
+                exists = frame.winfo_exists()
+            except Exception:
+                exists = False
+            if exists:
+                frame.grid(row=0, column=0, sticky="nsew")
+                self._run_tab_hook("dashboard")
+                return
+            cache.pop("dashboard", None)
         frame = ctk.CTkFrame(self.content, fg_color="transparent")
         frame.grid(row=0, column=0, sticky="nsew")
+        orig_content = self.content
+        self.content = frame  # tab builders pack into self.content
+        try:
+            self.tab_dashboard()
+        finally:
+            self.content = orig_content
+        cache["dashboard"] = frame
+
+    def _open_tab_window(self, key: str):
+        wins = getattr(self, "_win_cache", None)
+        if wins is None:
+            wins = self._win_cache = {}
+        win = wins.get(key)
+        if win is not None:
+            try:
+                exists = win.winfo_exists()
+            except Exception:
+                exists = False
+            if exists and key not in self._REBUILD_ON_SHOW:
+                try:
+                    win.lift()
+                    win.focus_force()
+                except Exception:
+                    pass
+                self._run_tab_hook(key)
+                return
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            wins.pop(key, None)
+        title = (getattr(self, "_tab_titles", {}) or {}).get(key, key)
+        win = ctk.CTkToplevel(self)
+        n = len(wins)
+        win.geometry(f"1150x780+{50 + 40 * n}+{40 + 30 * n}")
+        try:
+            win.minsize(900, 620)
+        except Exception:
+            pass
+        win.title(f"net_error_bot · {title}")
+        try:
+            win.configure(fg_color=BG)
+        except Exception:
+            pass
+        frame = ctk.CTkFrame(win, fg_color="transparent")
+        frame.pack(fill="both", expand=True)
         orig_content = self.content
         self.content = frame  # tab builders pack into self.content
         try:
             getattr(self, "tab_" + key)()
         finally:
             self.content = orig_content
-        cache[key] = frame
+        wins[key] = win
+
+        def on_close(k=key, w=win):
+            if k == "warmup":
+                self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1
+            if k == "accounts":
+                self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1
+            wins.pop(k, None)
+            try:
+                w.destroy()
+            except Exception:
+                pass
+
+        try:
+            win.protocol("WM_DELETE_WINDOW", on_close)
+        except Exception:
+            pass
+        try:
+            win.lift()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # TABS
@@ -591,6 +762,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(f, text="Панель управления", font=("Segoe UI Bold", 24), text_color=TEXT).pack(anchor="w", padx=24, pady=(22, 6))
         ctk.CTkLabel(f, text="Всё хранится на сервере · данные подтягиваются по HWID при входе",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=24)
+        ctk.CTkLabel(f, text="Разделы слева открываются в отдельных окнах — можно держать несколько открытыми сразу.",
+                     font=("Segoe UI", 12), text_color=ACCENT).pack(anchor="w", padx=24, pady=(4, 0))
 
         # Update banner: appears when a newer exe is available on GitHub.
         self._upd_banner_visible = False
