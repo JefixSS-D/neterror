@@ -246,7 +246,11 @@ class App(ctk.CTk):
         self.minsize(980, 640)
         self.configure(fg_color=BG)
         install_global_paste(self)  # Ctrl+V/C/X/A everywhere, incl. dialogs
-        self._win_cache: dict = {}
+        try:
+            from core.paths import resource_path
+            self.iconbitmap(str(resource_path("assets/icon.ico")))
+        except Exception:
+            pass
         self._tab_cache: dict = {}
         self.api = None  # created after the embedded server is up (see _boot)
         self.tunnel_url = ""
@@ -428,9 +432,8 @@ class App(ctk.CTk):
     # MAIN SHELL
     # ------------------------------------------------------------------
     def _clear(self):
-        # Logout/login rebuilds the whole UI: forget cached tab frames and
-        # separate tab windows (they are destroyed with the root children).
-        self._win_cache = {}
+        # Logout/login rebuilds the whole UI: forget cached tab frames
+        # (they are destroyed with the root children).
         self._tab_cache = {}
         for w in self.winfo_children():
             w.destroy()
@@ -460,7 +463,6 @@ class App(ctk.CTk):
             ("__sep1", "ОБЩЕНИЕ"),
             ("monitor", "🛰  Мониторинг"),
             ("ai", "🤖  ИИ-ассистент"),
-            ("aichat", "💬  ИИ-переписка"),
             ("message", "✍️  ИИ-рассылка"),
             ("__sep2", "АККАУНТЫ"),
             ("accounts", "📱  TG-аккаунты"),
@@ -632,33 +634,29 @@ class App(ctk.CTk):
     def toast(self, text: str, color: str = OK):
         self.lbl_conn.configure(text=text[:90], text_color=color)
 
-    # Tabs: dashboard lives in the main window; every other section opens
-    # in its OWN window inside the same program (several can stay open).
-    # Windows/frames are cached: clicking again focuses the existing one,
-    # closing removes it from the cache so reopening rebuilds fresh.
+    # Tabs live inside the main window; frames are cached (built once,
+    # refresh hook runs on revisit). Stack-style tabs are wrapped in a
+    # scrollable frame so the mouse wheel always scrolls the content,
+    # even when the window is smaller than the content.
     _TAB_REFRESH = {
-        "dashboard": "_dash_refresh", "accounts": "_acc_refresh_accounts",
+        "dashboard": "_dash_refresh", "accounts": "_acc_on_show",
         "warmup": "_warm_refresh", "campaigns": "_camp_refresh_list",
         "parsing": "_parse_refresh", "bot": "refresh_bot_status",
-        "monitor": "_mon_refresh_all", "aichat": "_aichat_load_accounts",
+        "monitor": "_mon_refresh_all",
     }
-    _REBUILD_ON_SHOW = {"users"}  # toggling a user calls show_tab to refresh
+    _REBUILD_ON_SHOW = {"users"}  # toggling a user calls show_tab to refresh the list
+    _WRAP_SCROLL_TABS = {"dashboard"}  # stack tabs wrapped in a scrollable frame
 
     def show_tab(self, key: str):
         self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
         self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1  # stop warmup-log polling
+        if key == "aichat":  # ИИ-переписка now lives inside TG accounts
+            self._acc_pending_sub = "ai"
+            key = "accounts"
         self.current_tab = key
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
-        use_windows = True
-        try:
-            use_windows = self.api.get_pref("window_tabs", True) is not False
-        except Exception:
-            pass
-        if key == "dashboard" or not use_windows:
-            self._show_embedded_frame(key)
-        else:
-            self._open_tab_window(key)
+        self._show_embedded_frame(key)
 
     def _run_tab_hook(self, key: str):
         hook_name = self._TAB_REFRESH.get(key)
@@ -670,8 +668,7 @@ class App(ctk.CTk):
                 pass
 
     def _show_embedded_frame(self, key: str):
-        """Embedded mode (also used for dashboard): tab frame inside the
-        main window content area, cached like dashboard always was."""
+        """Tab frame inside the main window content area, cached."""
         cache = getattr(self, "_tab_cache", None)
         if cache is None:
             cache = self._tab_cache = {}
@@ -686,15 +683,23 @@ class App(ctk.CTk):
                 exists = frame.winfo_exists()
             except Exception:
                 exists = False
-            if exists:
+            if exists and key not in self._REBUILD_ON_SHOW:
                 frame.grid(row=0, column=0, sticky="nsew")
                 self._run_tab_hook(key)
                 return
+            try:
+                frame.destroy()
+            except Exception:
+                pass
             cache.pop(key, None)
         frame = ctk.CTkFrame(self.content, fg_color="transparent")
         frame.grid(row=0, column=0, sticky="nsew")
+        target = frame
+        if key in self._WRAP_SCROLL_TABS:
+            target = ctk.CTkScrollableFrame(frame, fg_color="transparent")
+            target.pack(fill="both", expand=True)
         orig_content = self.content
-        self.content = frame  # tab builders pack into self.content
+        self.content = target  # tab builders pack into self.content
         try:
             getattr(self, "tab_" + key)()
         finally:
@@ -704,72 +709,6 @@ class App(ctk.CTk):
     def _show_dashboard_frame(self):
         self._show_embedded_frame("dashboard")
 
-    def _open_tab_window(self, key: str):
-        wins = getattr(self, "_win_cache", None)
-        if wins is None:
-            wins = self._win_cache = {}
-        win = wins.get(key)
-        if win is not None:
-            try:
-                exists = win.winfo_exists()
-            except Exception:
-                exists = False
-            if exists and key not in self._REBUILD_ON_SHOW:
-                try:
-                    win.lift()
-                    win.focus_force()
-                except Exception:
-                    pass
-                self._run_tab_hook(key)
-                return
-            try:
-                win.destroy()
-            except Exception:
-                pass
-            wins.pop(key, None)
-        title = (getattr(self, "_tab_titles", {}) or {}).get(key, key)
-        win = ctk.CTkToplevel(self)
-        n = len(wins)
-        win.geometry(f"1150x780+{50 + 40 * n}+{40 + 30 * n}")
-        try:
-            win.minsize(900, 620)
-        except Exception:
-            pass
-        win.title(f"net_error_bot · {title}")
-        try:
-            win.configure(fg_color=BG)
-        except Exception:
-            pass
-        frame = ctk.CTkFrame(win, fg_color="transparent")
-        frame.pack(fill="both", expand=True)
-        orig_content = self.content
-        self.content = frame  # tab builders pack into self.content
-        try:
-            getattr(self, "tab_" + key)()
-        finally:
-            self.content = orig_content
-        wins[key] = win
-
-        def on_close(k=key, w=win):
-            if k == "warmup":
-                self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1
-            if k == "accounts":
-                self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1
-            wins.pop(k, None)
-            try:
-                w.destroy()
-            except Exception:
-                pass
-
-        try:
-            win.protocol("WM_DELETE_WINDOW", on_close)
-        except Exception:
-            pass
-        try:
-            win.lift()
-        except Exception:
-            pass
-
     # ------------------------------------------------------------------
     # TABS
     # ------------------------------------------------------------------
@@ -778,8 +717,6 @@ class App(ctk.CTk):
         ctk.CTkLabel(f, text="Панель управления", font=("Segoe UI Bold", 24), text_color=TEXT).pack(anchor="w", padx=24, pady=(22, 6))
         ctk.CTkLabel(f, text="Всё хранится на сервере · данные подтягиваются по HWID при входе",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=24)
-        ctk.CTkLabel(f, text="Разделы слева открываются в отдельных окнах — можно держать несколько открытыми сразу.",
-                     font=("Segoe UI", 12), text_color=ACCENT).pack(anchor="w", padx=24, pady=(4, 0))
 
         # Update banner: appears when a newer exe is available on GitHub.
         self._upd_banner_visible = False
@@ -1117,7 +1054,7 @@ class App(ctk.CTk):
             self._set_cat_btns[key] = b
         ctk.CTkLabel(left, text="БЫСТРЫЙ ДОСТУП", font=("Segoe UI Bold", 10), text_color=MUTED).pack(anchor="w", padx=14, pady=(14, 2))
         b = ctk.CTkButton(left, text="💬 ИИ-переписка →", height=38, anchor="w", corner_radius=10,
-                          command=lambda: self.show_tab("aichat"))
+                          command=lambda: self._open_accounts_ai())
         style_button(b)
         b.pack(fill="x", padx=10, pady=2)
         b = ctk.CTkButton(left, text="🤖 TG-бот →", height=38, anchor="w", corner_radius=10,
@@ -1183,13 +1120,6 @@ class App(ctk.CTk):
         self._set_render_category()
 
     def _set_close_window(self):
-        wins = getattr(self, "_win_cache", {}) or {}
-        win = wins.pop("settings", None)
-        if win is not None:
-            try:
-                win.destroy()
-            except Exception:
-                pass
         try:
             self.show_tab("dashboard")
         except Exception:
@@ -1198,12 +1128,10 @@ class App(ctk.CTk):
     def _set_update_status_lines(self):
         try:
             auto = self.api.get_pref("autologin", True) is not False
-            wins = self.api.get_pref("window_tabs", True) is not False
             ai_on = str(getattr(self, "_set_vals", {}).get("cf_enabled", "1")) != "0"
             self.lbl_set_status.configure(
                 text=f"● авто-вход: {'вкл' if auto else 'выкл'}\n"
-                     f"● ИИ: {'вкл' if ai_on else 'выкл'}\n"
-                     f"● окна вкладок: {'вкл' if wins else 'выкл'}")
+                     f"● ИИ: {'вкл' if ai_on else 'выкл'}")
         except Exception:
             pass
 
@@ -1264,7 +1192,7 @@ class App(ctk.CTk):
             pass
         self._set_update_status_lines()
         names = {"autologin": "Автовход", "autoupdate_check": "Проверка обновлений",
-                 "update_banner": "Баннер обновления", "window_tabs": "Окна вкладок",
+                 "update_banner": "Баннер обновления",
                  "compact_menu": "Компактное меню"}
         self.toast(f"✅ {names.get(key, key)}: {'вкл' if val else 'выкл'}", OK)
 
@@ -1370,9 +1298,6 @@ class App(ctk.CTk):
             ctk.CTkLabel(box, text="Автовход работает только с того же IP, с которого был введён пароль. Сменился IP — попросит пароль заново (так задумано).",
                          font=("Segoe UI", 11), text_color=MUTED, wraplength=640, justify="left").pack(anchor="w", padx=16, pady=(4, 0))
         elif cat == "appearance":
-            self._set_pref_switch(box, "Разделы в отдельных окнах", "window_tabs", True)
-            ctk.CTkLabel(box, text="Выключи — и все разделы снова будут внутри главного окна, по-старому.",
-                         font=("Segoe UI", 11), text_color=MUTED).pack(anchor="w", padx=16, pady=(0, 4))
             self._set_pref_switch(box, "Компактное меню слева", "compact_menu", False)
             ctk.CTkLabel(box, text="Применится со следующего входа.",
                          font=("Segoe UI", 11), text_color=MUTED).pack(anchor="w", padx=16, pady=(0, 4))
@@ -1383,7 +1308,7 @@ class App(ctk.CTk):
             self._set_pref_switch(box, "Проверять обновления при запуске", "autoupdate_check", True)
             self._set_pref_switch(box, "Показывать баннер новой версии", "update_banner", True)
             self._set_button_row(box, "ИИ-переписка аккаунта (текст + картинка + промпт)", "Открыть 💬",
-                                 lambda: self.show_tab("aichat"), primary=True)
+                                 lambda: self._open_accounts_ai(), primary=True)
             self._set_button_row(box, "Проверить обновление", "Открыть ⬆️",
                                  lambda: self.show_tab("update"))
 
@@ -1396,9 +1321,67 @@ class App(ctk.CTk):
         self._acc_last_url = None
         self._acc_rendered_key = None
         f = self.content
-        ctk.CTkLabel(f, text="📱 Telegram-аккаунты", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 4))
-        ctk.CTkLabel(f, text="Сессии хранятся на сервере (в exe — в скрытой папке AppData). API ID/HASH задаются в «⚙️ Настройки» → Telegram.",
-                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+        ctk.CTkLabel(f, text="📱 TG Аккаунты", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        subrow = ctk.CTkFrame(f, fg_color="transparent")
+        subrow.pack(fill="x", padx=22, pady=(0, 8))
+        self._acc_sub_btns: dict = {}
+        for sub, label in (("accounts", "Для переписки"), ("ai", "💬 ИИ-переписка")):
+            b = ctk.CTkButton(subrow, text=label, width=190, height=36, corner_radius=9,
+                              command=lambda s=sub: self._acc_set_sub(s))
+            style_button(b)
+            b.pack(side="left", padx=3)
+            self._acc_sub_btns[sub] = b
+        self.acc_sub_box = ctk.CTkFrame(f, fg_color="transparent")
+        self.acc_sub_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self._acc_sub = getattr(self, "_acc_pending_sub", None) or getattr(self, "_acc_sub", "accounts")
+        self._acc_pending_sub = None
+        self._acc_render_sub()
+
+    def _open_accounts_ai(self):
+        self._acc_pending_sub = "ai"
+        self.show_tab("accounts")
+
+    def _acc_set_sub(self, sub: str):
+        self._acc_sub = sub
+        self._acc_render_sub()
+
+    def _acc_on_show(self):
+        pending = getattr(self, "_acc_pending_sub", None)
+        if pending:
+            self._acc_pending_sub = None
+            self._acc_sub = pending
+            self._acc_render_sub()
+        elif getattr(self, "_acc_sub", "accounts") == "ai":
+            self._aichat_load_accounts()
+        else:
+            self._acc_refresh_accounts()
+
+    def _acc_render_sub(self):
+        for k, b in getattr(self, "_acc_sub_btns", {}).items():
+            style_button(b, primary=(k == self._acc_sub))
+        box = self.acc_sub_box
+        for w in box.winfo_children():
+            w.destroy()
+        orig_content = self.content
+        if self._acc_sub == "ai":
+            self.content = box
+            try:
+                self.tab_aichat()
+            finally:
+                self.content = orig_content
+        else:
+            scroll = ctk.CTkScrollableFrame(box, fg_color="transparent")
+            scroll.pack(fill="both", expand=True)
+            self.content = scroll
+            try:
+                self._acc_build_accounts_body()
+            finally:
+                self.content = orig_content
+
+    def _acc_build_accounts_body(self):
+        f = self.content
+        ctk.CTkLabel(f, text="Аккаунты для переписки и рассылки. Сессии хранятся на сервере (в exe — в скрытой папке AppData). API ID/HASH задаются в «⚙️ Настройки» → Telegram.",
+                     font=("Segoe UI", 12), text_color=MUTED, wraplength=900, justify="left").pack(anchor="w", padx=22, pady=(6, 0))
 
         self.acc_list_frame = ctk.CTkFrame(f, fg_color="transparent")
         self.acc_list_frame.pack(fill="x", padx=22, pady=(10, 4))

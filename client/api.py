@@ -437,6 +437,13 @@ class ClientAPI:
                     if progress_cb is not None:
                         progress_cb(done, total)
         _verify_downloaded(dest, total)
+        try:
+            # Strip the "downloaded from the internet" mark (Zone.Identifier
+            # ADS) if present — otherwise Windows SmartScreen nags on every
+            # update. Files fetched by the app itself normally have none.
+            dest.with_name(dest.name + ":Zone.Identifier").unlink(missing_ok=True)
+        except Exception:
+            pass
         return dest
 
     def apply_update(self, downloaded: Path) -> None:
