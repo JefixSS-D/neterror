@@ -27,31 +27,23 @@ jobs:
       - name: Bake server URL
         env:
           NE_SERVER_URL: ${{ vars.NE_SERVER_URL || 'https://neterror.example.com' }}
-        run: |
-          python -c "import os; open('client/server_url.py','w',encoding='utf-8').write('SERVER_URL = ' + repr(os.environ['NE_SERVER_URL'].strip().rstrip('/')))"
+        run: python -c "import os; open('client/server_url.py','w',encoding='utf-8').write('SERVER_URL = ' + repr(os.environ['NE_SERVER_URL'].strip().rstrip('/')))"
 
-      - name: Obfuscate core with PyArmor
-        id: obf
+      - name: Build EXE (PyArmor obfuscated)
+        id: build_obf
         continue-on-error: true
         run: |
-          pyarmor gen -O obfuscated -r core client
-          xcopy /E /I /Y obfuscated build_src
-          copy VERSION build_src\VERSION
+          pyarmor cfg pack:pyi_options = "-w --hidden-import customtkinter --add-data VERSION;."
+          pyarmor gen --pack FC -r client/desktop.py
+          if (Test-Path dist\desktop.exe) { Move-Item -Force dist\desktop.exe dist\net_error_bot.exe }
 
-      - name: Build EXE (obfuscated)
-        id: build_obf
-        if: steps.obf.outcome == 'success'
-        env:
-          PYTHONPATH: ${{ github.workspace }}\build_src
-        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths build_src --add-data "VERSION;." --hidden-import customtkinter build_src/client/desktop.py
-
-      - name: Build EXE (fallback, unobfuscated)
+      - name: Build EXE (PyInstaller fallback)
         id: build_fallback
-        if: failure() || steps.obf.outcome != 'success'
+        if: steps.build_obf.outcome != 'success'
         run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --add-data "VERSION;." --hidden-import customtkinter client/desktop.py
 
       - name: Publish GitHub Release
-        if: steps.build_obf.outcome == 'success' || steps.build_fallback.outcome == 'success'
+        if: always() && (steps.build_obf.outcome == 'success' || steps.build_fallback.outcome == 'success')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0
@@ -64,5 +56,6 @@ jobs:
             - data.db и sessions загружаются с сервера при логине
             - ИИ-ассистент на Cloudflare Workers AI + откат любого действия
             - Панель пользователей/прав, ИИ-генератор читаемого транслита
+            - Управление TG-ботом только для основателя + автозамена через BotFather
             - Автообновление при каждом запуске
             Пароль первого входа: NetError2026! (обязательно сменить)
