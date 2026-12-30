@@ -31,7 +31,6 @@ jobs:
 
       - name: Build EXE (PyArmor obfuscated)
         id: build_obf
-        continue-on-error: true
         run: |
           pyarmor cfg pack:pyi_options = "-w --hidden-import customtkinter --add-data VERSION;."
           pyarmor gen --pack FC -r client/desktop.py
@@ -39,7 +38,7 @@ jobs:
 
       - name: Build EXE (PyInstaller fallback)
         id: build_fallback
-        if: steps.build_obf.outcome != 'success'
+        if: failure()
         run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --add-data "VERSION;." --hidden-import customtkinter client/desktop.py
 
       - name: Publish GitHub Release
