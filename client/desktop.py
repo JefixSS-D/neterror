@@ -363,6 +363,7 @@ class App(ctk.CTk):
             ("warmup", "🔥  Прогрев"),
             ("campaigns", "📣  Рассылка"),
             ("parsing", "🔎  Парсинг и чаты"),
+            ("aichat", "💬  ИИ-переписка"),
             ("prompt", "📝  Промпт ИИ"),
             ("settings", "⚙️  Cloudflare / TG"),
             ("update", "⬆️  Обновление"),
@@ -466,7 +467,7 @@ class App(ctk.CTk):
     def _rebuild_nav_visibility(self):
         perms = self.api.permissions
         for key, btn in self.nav_buttons.items():
-            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage", "accounts": "accounts", "warmup": "warmup", "campaigns": "campaigns", "parsing": "parsing"}.get(key)
+            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage", "accounts": "accounts", "warmup": "warmup", "campaigns": "campaigns", "parsing": "parsing", "aichat": "settings"}.get(key)
             if need:
                 btn.configure(state="normal" if perms.get(need) else "disabled")
 
@@ -1295,6 +1296,266 @@ class App(ctk.CTk):
                 self.txt_chats.insert("1.0", "\n".join(lines))
             self.after(0, show)
         threading.Thread(target=work, daemon=True).start()
+
+    def tab_aichat(self):
+        self._aichat_sel: dict = {}
+        self._aichat_acc_id = None
+        self._aichat_image_path = ""
+        self._aichat_image_rel = ""
+        self._aichat_image_name = ""
+        f = self.content
+        scroll = ctk.CTkScrollableFrame(f, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=8, pady=8)
+
+        ctk.CTkLabel(scroll, text="💬 ИИ-переписка аккаунта", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=16, pady=(14, 6))
+        ctk.CTkLabel(scroll, text="Настройки на каждый аккаунт: текст, который ИИ отправит людям (можно вместе с картинкой), обработчик @… и промпт, по которому ИИ общается с людьми дальше. Сохраняется в базу, откат — в «🤖 ИИ-ассистент».",
+                     font=("Segoe UI", 12), text_color=MUTED, wraplength=900, justify="left").pack(anchor="w", padx=16)
+
+        row = ctk.CTkFrame(scroll, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(16, 4))
+        ctk.CTkLabel(row, text="Аккаунт:", font=("Segoe UI Semibold", 13), text_color=TEXT).pack(side="left", padx=(0, 8))
+        self.aichat_menu = ctk.CTkOptionMenu(row, values=["Загрузка аккаунтов…"], height=40, corner_radius=10,
+                                             command=self._aichat_on_account)
+        self.aichat_menu.pack(side="left", fill="x", expand=True)
+
+        self.aichat_enabled_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(scroll, text="Включить ИИ-переписку для этого аккаунта",
+                        variable=self.aichat_enabled_var, fg_color=ACCENT,
+                        font=("Segoe UI", 13), text_color=TEXT).pack(anchor="w", padx=16, pady=(10, 2))
+
+        ctk.CTkLabel(scroll, text="Обработчик (куда вести заинтересованных):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(10, 2))
+        self.e_aichat_handler = ctk.CTkEntry(scroll, placeholder_text="@handler", height=38, corner_radius=9)
+        enable_paste(self.e_aichat_handler)
+        self.e_aichat_handler.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(scroll, text="Основной текст — ИИ отправит его человеку (можно вместе с картинкой):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(12, 2))
+        self.txt_aichat_text = ctk.CTkTextbox(scroll, height=88, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 13))
+        self.txt_aichat_text.pack(fill="x", padx=16)
+
+        img_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        img_row.pack(fill="x", padx=16, pady=(10, 2))
+        self.lbl_aichat_image = ctk.CTkLabel(img_row, text="🖼 Картинка: не выбрана", font=("Segoe UI", 12), text_color=TEXT)
+        self.lbl_aichat_image.pack(side="left")
+        b_pick = ctk.CTkButton(img_row, text="🖼 Выбрать картинку…", width=180, height=36, corner_radius=10,
+                               command=self._aichat_pick_image)
+        style_button(b_pick)
+        b_pick.pack(side="right", padx=(8, 0))
+        b_clear = ctk.CTkButton(img_row, text="✖ Убрать", width=100, height=36, corner_radius=10,
+                                command=self._aichat_clear_image)
+        style_button(b_clear, danger=True)
+        b_clear.pack(side="right")
+
+        ctk.CTkLabel(scroll, text="Промпт ИИ-переписки (как общаться с людьми):", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(12, 2))
+        self.txt_aichat_prompt = ctk.CTkTextbox(scroll, height=158, corner_radius=12, fg_color=CARD2, text_color=TEXT, font=("Segoe UI", 12))
+        self.txt_aichat_prompt.pack(fill="x", padx=16)
+
+        b_save = ctk.CTkButton(scroll, text="💾 Сохранить настройки аккаунта", height=42, corner_radius=10,
+                               command=lambda: self._aichat_do("save"))
+        style_button(b_save, primary=True)
+        b_save.pack(fill="x", padx=16, pady=(12, 4))
+
+        trow = ctk.CTkFrame(scroll, fg_color="transparent")
+        trow.pack(fill="x", padx=16, pady=(8, 2))
+        self.e_aichat_target = ctk.CTkEntry(trow, placeholder_text="Кому отправить тест: @username или ID", height=38, corner_radius=9)
+        enable_paste(self.e_aichat_target)
+        self.e_aichat_target.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b_send = ctk.CTkButton(trow, text="📤 Отправить текст+картинку", width=230, height=38, corner_radius=10,
+                               command=self._aichat_test_send)
+        style_button(b_send)
+        b_send.pack(side="left")
+
+        rrow = ctk.CTkFrame(scroll, fg_color="transparent")
+        rrow.pack(fill="x", padx=16, pady=(6, 2))
+        self.e_aichat_msg = ctk.CTkEntry(rrow, placeholder_text="Сообщение человека — проверить, что ответит ИИ", height=38, corner_radius=9)
+        enable_paste(self.e_aichat_msg)
+        self.e_aichat_msg.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b_reply = ctk.CTkButton(rrow, text="🧪 Что ответит ИИ", width=230, height=38, corner_radius=10,
+                                command=self._aichat_try_reply)
+        style_button(b_reply)
+        b_reply.pack(side="left")
+
+        ctk.CTkLabel(scroll, text="Журнал:", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=16, pady=(10, 2))
+        self.txt_aichat_log = ctk.CTkTextbox(scroll, height=104, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 12))
+        self.txt_aichat_log.pack(fill="x", padx=16, pady=(0, 16))
+        self._aichat_log("Выбери аккаунт выше, впиши текст, при желании выбери картинку, поправь промпт и нажми «Сохранить». "
+                         "Кнопки теста сначала сохранят настройки, потом отправят/спросят ИИ.")
+
+        def load_accs():
+            res = self.api.accounts()
+
+            def show():
+                accs = res.get("accounts") or []
+                self._aichat_sel = {}
+                values = []
+                for a in accs:
+                    label = f"{a.get('phone')} · id {a.get('id')}"
+                    self._aichat_sel[label] = int(a["id"])
+                    values.append(label)
+                if values:
+                    self.aichat_menu.configure(values=values)
+                    self.aichat_menu.set(values[0])
+                    self._aichat_acc_id = self._aichat_sel[values[0]]
+                    self._aichat_load_config(self._aichat_acc_id)
+                else:
+                    self.aichat_menu.configure(values=["Нет аккаунтов"])
+                    self._aichat_log("Аккаунтов пока нет — добавь их во вкладке «📱 TG-аккаунты».")
+            self.after(0, show)
+        threading.Thread(target=load_accs, daemon=True).start()
+
+    def _aichat_log(self, text: str):
+        try:
+            self.txt_aichat_log.insert("end", text.rstrip() + "\n")
+            self.txt_aichat_log.see("end")
+        except Exception:
+            pass
+
+    def _aichat_image_label_update(self):
+        if self._aichat_image_path:
+            txt = f"🖼 Картинка: {Path(self._aichat_image_path).name} (загрузится при сохранении)"
+        elif self._aichat_image_rel:
+            txt = f"🖼 Картинка: {self._aichat_image_name or self._aichat_image_rel} (уже на сервере)"
+        else:
+            txt = "🖼 Картинка: не выбрана"
+        try:
+            self.lbl_aichat_image.configure(text=txt)
+        except Exception:
+            pass
+
+    def _aichat_on_account(self, label: str):
+        aid = self._aichat_sel.get(label)
+        if aid and aid != self._aichat_acc_id:
+            self._aichat_acc_id = aid
+            self._aichat_load_config(aid)
+
+    def _aichat_load_config(self, account_id: int):
+        def work():
+            res = self.api.aichat_settings(account_id)
+
+            def show():
+                if getattr(self, "_aichat_acc_id", None) != account_id:
+                    return
+                if not res.get("ok"):
+                    self._aichat_log(f"⚠️ Не загрузились настройки аккаунта #{account_id}: {res.get('error', 'ошибка')}")
+                    return
+                cfg = res.get("config") or {}
+                self.aichat_enabled_var.set(bool(cfg.get("enabled")))
+                self.e_aichat_handler.delete(0, "end")
+                if cfg.get("handler"):
+                    self.e_aichat_handler.insert(0, cfg["handler"])
+                self.txt_aichat_text.delete("1.0", "end")
+                self.txt_aichat_text.insert("1.0", cfg.get("text") or "")
+                self.txt_aichat_prompt.delete("1.0", "end")
+                self.txt_aichat_prompt.insert("1.0", cfg.get("prompt") or "")
+                self._aichat_image_path = ""
+                self._aichat_image_rel = cfg.get("image") or ""
+                self._aichat_image_name = cfg.get("image_name") or ""
+                self._aichat_image_label_update()
+                self._aichat_log(f"Настройки аккаунта #{account_id} загружены.")
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _aichat_pick_image(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            title="Выбери картинку",
+            filetypes=[("Картинки", "*.jpg *.jpeg *.png *.webp *.gif"), ("Все файлы", "*.*")])
+        if not path:
+            return
+        try:
+            if os.path.getsize(path) > 10 * 1024 * 1024:
+                self.toast("Картинка больше 10 МБ — сожми или выбери поменьше", BAD)
+                return
+        except Exception:
+            pass
+        self._aichat_image_path = path
+        self._aichat_image_name = Path(path).name
+        self._aichat_image_label_update()
+
+    def _aichat_clear_image(self):
+        self._aichat_image_path = ""
+        self._aichat_image_rel = ""
+        self._aichat_image_name = ""
+        self._aichat_image_label_update()
+
+    def _aichat_collect(self) -> dict:  # UI thread only
+        return {
+            "enabled": bool(self.aichat_enabled_var.get()),
+            "handler": self.e_aichat_handler.get().strip(),
+            "text": self.txt_aichat_text.get("1.0", "end").strip(),
+            "image": self._aichat_image_rel,
+            "image_name": self._aichat_image_name,
+            "prompt": self.txt_aichat_prompt.get("1.0", "end").strip(),
+        }
+
+    def _aichat_do(self, action: str, arg: str = ""):
+        aid = self._aichat_acc_id
+        if not aid:
+            self.toast("Сначала выбери аккаунт (или добавь во вкладке «📱 TG-аккаунты»)", BAD)
+            return
+        cfg = self._aichat_collect()
+        img_path = self._aichat_image_path
+        busy = {"save": "💾 Сохраняю…", "send": "📤 Сохраняю и отправляю…", "reply": "🧪 Спрашиваю ИИ…"}[action]
+        self.toast(busy, ACCENT)
+
+        def work():
+            out_cfg = dict(cfg)
+            uploaded = False
+
+            def finish(ok: bool, msg: str):
+                def apply():
+                    if uploaded:
+                        self._aichat_image_rel = out_cfg.get("image") or ""
+                        self._aichat_image_name = out_cfg.get("image_name") or ""
+                        self._aichat_image_path = ""
+                        self._aichat_image_label_update()
+                    self._aichat_log(msg)
+                    self.toast(msg.split("\n")[0][:90], OK if ok else BAD)
+                self.after(0, apply)
+
+            if img_path:
+                try:
+                    import base64 as _b64
+                    data = Path(img_path).read_bytes()
+                except Exception as e:
+                    finish(False, f"Не прочитать картинку: {e}")
+                    return
+                up = self.api.aichat_upload_image(aid, Path(img_path).name, _b64.b64encode(data).decode())
+                if not up.get("ok"):
+                    finish(False, f"Загрузка картинки не удалась: {up.get('error', 'ошибка')}")
+                    return
+                uploaded = True
+                out_cfg["image"] = up.get("image", "")
+                out_cfg["image_name"] = up.get("image_name", Path(img_path).name)
+            saved = self.api.aichat_save(aid, out_cfg)
+            if not saved.get("ok"):
+                finish(False, f"Не удалось сохранить: {saved.get('error', 'ошибка')}")
+                return
+            if action == "send":
+                res = self.api.aichat_send(aid, arg)
+                finish(bool(res.get("ok")), res.get("reply") or res.get("error", "Ошибка отправки"))
+            elif action == "reply":
+                res = self.api.aichat_reply(aid, arg)
+                if res.get("ok"):
+                    finish(True, f"🤖 ИИ ответит так:\n{res.get('reply', '')}")
+                else:
+                    finish(False, res.get("error", "ИИ не ответил"))
+            else:
+                finish(True, saved.get("reply") or "✅ Настройки сохранены")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _aichat_test_send(self):
+        target = self.e_aichat_target.get().strip()
+        if not target:
+            self.toast("Укажи, кому отправить тест: @username или ID", BAD)
+            return
+        self._aichat_do("send", target)
+
+    def _aichat_try_reply(self):
+        msg = self.e_aichat_msg.get().strip()
+        if not msg:
+            self.toast("Впиши сообщение человека для проверки", BAD)
+            return
+        self._aichat_do("reply", msg)
 
     def tab_prompt(self):
         f = self.content

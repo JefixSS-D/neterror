@@ -93,7 +93,7 @@ async def auth_guard(request: Request, call_next):
             "ai": "ai_chat", "users": "users_manage", "settings": "settings",
             "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
             "accounts": "accounts", "campaigns": "campaigns", "chats": "parsing",
-            "warmup": "warmup",
+            "warmup": "warmup", "aichat": "settings",
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
@@ -601,6 +601,129 @@ async def api_warmup_start(request: Request):
         return {"ok": True, "reply": f"🔥 Прогрев {row[0]} запущен — лог обновляется ниже"}
     asyncio.create_task(w.warmup_all())
     return {"ok": True, "reply": "🔥 Прогрев всех аккаунтов запущен — лог обновляется ниже"}
+
+
+# ===== ИИ-переписка аккаунта (вкладка «💬 ИИ-переписка» в exe) =====
+# Per-account intro text + image + conversation prompt. Saves go through
+# run_action("set_setting") so every change is audited and undoable.
+
+def _aichat_forbidden(request: Request):
+    if request.state.perms.get("settings"):
+        return None
+    return JSONResponse({"ok": False, "error": "Настройки доступны только основателю/админу"}, status_code=403)
+
+
+@app.get("/api/aichat/settings")
+async def api_aichat_settings(request: Request):
+    from core import ai_handoff
+
+    denied = _aichat_forbidden(request)
+    if denied:
+        return denied
+    try:
+        account_id = int(request.query_params.get("account_id") or 0)
+    except ValueError:
+        account_id = 0
+    if not account_id or not await ai_handoff.account_exists(account_id):
+        return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
+    return {"ok": True, "account_id": account_id, "config": await ai_handoff.get_config(account_id)}
+
+
+@app.post("/api/aichat/settings")
+async def api_aichat_save(request: Request):
+    from core import ai_handoff
+
+    denied = _aichat_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    try:
+        account_id = int(data.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    if not account_id or not await ai_handoff.account_exists(account_id):
+        return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
+    cfg, err = ai_handoff.validate_config(data.get("config") or {})
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    res = await run_action(request.state.user, request.state.perms, "set_setting",
+                           {"key": ai_handoff.cfg_key(account_id),
+                            "value": json.dumps(cfg, ensure_ascii=False)},
+                           f"Настройки ИИ-переписки аккаунта #{account_id}")
+    if not res.get("ok"):
+        return JSONResponse({"ok": False, "error": res.get("reply", "Не удалось сохранить")}, status_code=403)
+    return {"ok": True, "reply": f"✅ Настройки ИИ-переписки аккаунта #{account_id} сохранены (откат — в «ИИ-ассистент»)",
+            "config": cfg}
+
+
+@app.post("/api/aichat/image")
+async def api_aichat_image(request: Request):
+    import base64
+
+    from core import ai_handoff
+
+    denied = _aichat_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    try:
+        account_id = int(data.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    if not account_id or not await ai_handoff.account_exists(account_id):
+        return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
+    try:
+        raw = base64.b64decode(str(data.get("data_base64") or ""), validate=True)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Не получилось прочитать картинку"}, status_code=400)
+    rel, name, err = ai_handoff.save_image_bytes(account_id, str(data.get("filename") or ""), raw)
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    return {"ok": True, "image": rel, "image_name": name}
+
+
+@app.post("/api/aichat/send")
+async def api_aichat_send(request: Request):
+    from core import ai_handoff
+
+    denied = _aichat_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    try:
+        account_id = int(data.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    if not account_id or not await ai_handoff.account_exists(account_id):
+        return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
+    try:
+        res = await asyncio.wait_for(ai_handoff.send_intro(account_id, str(data.get("target") or "")), timeout=90)
+    except asyncio.TimeoutError:
+        return JSONResponse({"ok": False, "error": "Отправка затянулась дольше 90 секунд — попробуй ещё раз"}, status_code=504)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/aichat/reply")
+async def api_aichat_reply(request: Request):
+    from core import ai_handoff
+
+    denied = _aichat_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    try:
+        account_id = int(data.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    if not account_id or not await ai_handoff.account_exists(account_id):
+        return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
+    history = data.get("history") if isinstance(data.get("history"), list) else []
+    res = await ai_handoff.generate_reply(account_id, str(data.get("message") or data.get("incoming_text") or ""), history)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
 
 
 @app.get("/panel/users", response_class=HTMLResponse)

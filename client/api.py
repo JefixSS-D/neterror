@@ -257,6 +257,28 @@ class ClientAPI:
     def warmup_start(self, account_id: int | None = None) -> dict:
         return self._req("POST", "/api/warmup/start", json={"account_id": account_id}, timeout=20)
 
+    # --- ИИ-переписка аккаунта (текст + картинка + промпт) ---
+    def aichat_settings(self, account_id: int) -> dict:
+        return self._req("GET", f"/api/aichat/settings?account_id={int(account_id)}", timeout=15)
+
+    def aichat_save(self, account_id: int, config: dict) -> dict:
+        return self._req("POST", "/api/aichat/settings",
+                         json={"account_id": int(account_id), "config": config}, timeout=20)
+
+    def aichat_upload_image(self, account_id: int, filename: str, data_b64: str) -> dict:
+        return self._req("POST", "/api/aichat/image",
+                         json={"account_id": int(account_id), "filename": filename, "data_base64": data_b64},
+                         timeout=60)
+
+    def aichat_send(self, account_id: int, target: str) -> dict:
+        return self._req("POST", "/api/aichat/send",
+                         json={"account_id": int(account_id), "target": target}, timeout=120)
+
+    def aichat_reply(self, account_id: int, message: str, history: list | None = None) -> dict:
+        return self._req("POST", "/api/aichat/reply",
+                         json={"account_id": int(account_id), "message": message, "history": history or []},
+                         timeout=120)
+
     def actions(self) -> dict:
         return self._req("GET", "/api/ai/actions")
 
