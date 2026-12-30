@@ -49,7 +49,14 @@ class App(ctk.CTk):
         self.geometry("1180x760")
         self.minsize(980, 640)
         self.configure(fg_color=BG)
-        self.api = ClientAPI()
+        from client.local_server import start_local_server
+        try:
+            local_url = start_local_server(8765)
+        except Exception as e:
+            raise SystemExit(f"Не удалось запустить встроенный сервер: {e}")
+        self.api = ClientAPI(local_url)
+        self.tunnel_url = ""
+        self.tunnel_proc = None
         self.hist: list[dict] = []
         self.current_tab = "dashboard"
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
@@ -71,22 +78,34 @@ class App(ctk.CTk):
         self.e_login.pack(fill="x", padx=44, pady=6)
         self.e_pass = ctk.CTkEntry(frame, placeholder_text="Пароль", show="•", height=44, corner_radius=10)
         self.e_pass.pack(fill="x", padx=44, pady=6)
-        self.e_server = ctk.CTkEntry(frame, placeholder_text="Адрес сервера", height=40, corner_radius=10)
-        self.e_server.insert(0, os.environ.get("NE_SERVER_URL", SERVER_URL))
-        self.e_server.pack(fill="x", padx=44, pady=6)
-
+        ctk.CTkLabel(frame, text=f"● Встроенный сервер запущен: {self.api.server}",
+                     font=("Consolas", 11), text_color=OK).pack(pady=(8, 2))
         ctk.CTkLabel(frame, text=f"Твой HWID:  {self.api.hwid}",
-                     font=("Consolas", 11), text_color=MUTED).pack(pady=(12, 2))
+                     font=("Consolas", 11), text_color=MUTED).pack(pady=(4, 2))
         self.lbl_login_status = ctk.CTkLabel(frame, text="", font=("Segoe UI", 12), text_color=BAD)
         self.lbl_login_status.pack()
+
+        b_tun = ctk.CTkButton(frame, text="🌐 Бесплатный HTTPS-домен (Cloudflare)", height=34,
+                              corner_radius=9, command=self.enable_tunnel)
+        style_button(b_tun)
+        b_tun.pack(fill="x", padx=44, pady=(4, 0))
 
         btn = ctk.CTkButton(frame, text="ВОЙТИ В ПАНЕЛЬ", height=46, corner_radius=12, command=self.do_login)
         style_button(btn, primary=True)
         btn.pack(fill="x", padx=44, pady=(12, 24))
         self.e_login.focus()
 
+    def enable_tunnel(self):
+        from client.local_server import start_quick_tunnel
+        self.lbl_login_status.configure(text="Подключаю бесплатный Cloudflare-домен…", text_color=ACCENT)
+        def work():
+            url, proc = start_quick_tunnel(8765)
+            self.tunnel_url, self.tunnel_proc = url, proc
+            msg = f"✅ Домен: {url}" if url else "⚠️ Не удалось получить домен (локально всё работает)"
+            self.after(0, lambda: self.lbl_login_status.configure(text=msg, text_color=OK if url else BAD))
+        threading.Thread(target=work, daemon=True).start()
+
     def do_login(self):
-        self.api.server = self.e_server.get().strip().rstrip("/") or SERVER_URL
         self.lbl_login_status.configure(text="Проверяем логин, пароль и HWID…", text_color=ACCENT)
         login, password = self.e_login.get().strip(), self.e_pass.get()
 
@@ -129,6 +148,7 @@ class App(ctk.CTk):
             ("users", "👑  Юзеры и права"),
             ("bot", "🤖  TG-бот ( BotFather )"),
             ("prompt", "📝  Промпт ИИ"),
+            ("settings", "⚙️  Cloudflare / TG"),
             ("update", "⬆️  Обновление"),
         ]
         for key, label in items:
@@ -188,15 +208,16 @@ class App(ctk.CTk):
         me = self.api.me()
         self.api.permissions = me.get("permissions", {})
         u = self.api.user or me.get("user", {})
+        dome = f"  ·  🌐 {self.tunnel_url}" if self.tunnel_url else ""
         self.lbl_top.configure(
-            text=f"👤 {u.get('login','?')}  ·  {u.get('role','?').upper()}  ·  {self.api.hwid}"
+            text=f"👤 {u.get('login','?')}  ·  {u.get('role','?').upper()}  ·  {self.api.hwid}{dome}"
         )
         self._rebuild_nav_visibility()
 
     def _rebuild_nav_visibility(self):
         perms = self.api.permissions
         for key, btn in self.nav_buttons.items():
-            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit"}.get(key)
+            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage"}.get(key)
             if need:
                 btn.configure(state="normal" if perms.get(need) else "disabled")
 
@@ -466,6 +487,44 @@ class App(ctk.CTk):
             self.after(0, lambda: self.refresh_bot_status())
             self.after(0, lambda: self.toast(res.get("reply") or res.get("error", "")))
         threading.Thread(target=work, daemon=True).start()
+
+    def tab_settings(self):
+        f = self.content
+        ctk.CTkLabel(f, text="⚙️ Настройка Cloudflare AI и Telegram-бота",
+                     font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Всё сохраняется в локальную БД приложения, рядом с exe ничего не лежит",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+
+        import asyncio
+        keys = ["cf_account_id", "cf_api_token", "cf_ai_model", "bot_token"]
+        entries = {}
+        for key, label in zip(keys, [
+            "Cloudflare Account ID", "Cloudflare Workers AI API Token",
+            "Модель ИИ (по умолчанию @cf/meta/llama-3.3-70b-instruct-fp8-fast)",
+            "Токен Telegram-бота (можно создать кнопкой во вкладке «TG-бот»)",
+        ]):
+            ctk.CTkLabel(f, text=label, font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22, pady=(12, 2))
+            e = ctk.CTkEntry(f, height=38, corner_radius=9, show="•" if "Token" in label else None)
+            e.pack(fill="x", padx=22)
+            entries[key] = e
+
+        def load():
+            async def get_vals():
+                from core import store
+                return {k: await store.get_setting(k) for k in keys}
+            vals = asyncio.run(get_vals())
+            for k, e in entries.items():
+                e.insert(0, vals.get(k, ""))
+        load()
+
+        def save():
+            for k, e in entries.items():
+                self.api.run_action("set_setting", {"key": k, "value": e.get().strip()})
+            self.api._req("POST", "/api/bot/restart")
+            self.toast("✅ Настройки сохранены, бот и ИИ обновлены", OK)
+        b = ctk.CTkButton(f, text="💾 Сохранить настройки", height=42, corner_radius=10, command=save)
+        style_button(b, primary=True)
+        b.pack(fill="x", padx=22, pady=16)
 
     def tab_prompt(self):
         f = self.content

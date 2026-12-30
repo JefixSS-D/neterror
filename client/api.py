@@ -8,10 +8,14 @@ from pathlib import Path
 
 import httpx
 
+from core.paths import is_frozen
 from core.security import get_hwid, normalize_hwid
 from client.server_url import SERVER_URL as _BUILTIN_URL
 
-SERVER_URL = os.environ.get("NE_SERVER_URL", _BUILTIN_URL).rstrip("/")
+SERVER_URL = (
+    os.environ.get("NE_SERVER_URL") or
+    ("http://127.0.0.1:8765" if is_frozen() else _BUILTIN_URL)
+).rstrip("/")
 CACHE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "net_error_bot_cache"
 
 
@@ -112,7 +116,10 @@ class ClientAPI:
         return self._req("POST", "/api/check-update")
 
     def download_server_data(self) -> dict:
-        """Pull data.db + sessions on login for this whitelisted HWID."""
+        """In .exe mode the DB is already local (hidden AppData); server mode pulls a zip."""
+        if is_frozen():
+            from core.paths import DATA_DIR
+            return {"ok": True, "path": str(DATA_DIR), "files": 1}
         try:
             r = self.http.get(self.server + "/api/sync/download", headers=self._headers(), timeout=60)
             if r.status_code != 200:

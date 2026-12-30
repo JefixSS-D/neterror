@@ -24,11 +24,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-client.txt
 
-      - name: Bake server URL
-        env:
-          NE_SERVER_URL: ${{ vars.NE_SERVER_URL || 'https://neterror.example.com' }}
-        run: python -c "import os; open('client/server_url.py','w',encoding='utf-8').write('SERVER_URL = ' + repr(os.environ['NE_SERVER_URL'].strip().rstrip('/')))"
-
       - name: Build EXE (PyArmor obfuscated)
         id: build_obf
         run: |
@@ -38,7 +33,7 @@ jobs:
       - name: Build EXE (PyInstaller fallback)
         id: build_fallback
         if: failure()
-        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --add-data "VERSION;." --hidden-import customtkinter client/desktop.py
+        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --hidden-import customtkinter --hidden-import uvicorn.logging --hidden-import uvicorn.loops.auto --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.protocols.websockets.auto --hidden-import uvicorn.lifespan.on client/desktop.py
 
       - name: Publish GitHub Release
         if: always() && (steps.build_obf.outcome == 'success' || steps.build_fallback.outcome == 'success')
@@ -49,11 +44,9 @@ jobs:
           make_latest: true
           files: dist/net_error_bot.exe
           body: |
-            Защищённый клиент net_error_bot (Windows .exe)
-            - Вход по логину/паролю + HWID (только по железу)
-            - data.db и sessions загружаются с сервера при логине
-            - ИИ-ассистент на Cloudflare Workers AI + откат любого действия
-            - Панель пользователей/прав, ИИ-генератор читаемого транслита
-            - Управление TG-ботом только для основателя + автозамена через BotFather
-            - Автообновление при каждом запуске
-            Пароль первого входа: NetError2026! (обязательно сменить)
+            net_error_bot v1.0.0 — всё в одном .exe (без VPS и без домена)
+            - При запуске сам поднимает сервер, веб-панель, Telegram-бота и Cloudflare ИИ
+            - data.db / sessions / ключи хранятся в скрытой папке AppData, не рядом с exe
+            - Кнопка «Бесплатный HTTPS-домен» включает Cloudflare Quick Tunnel на время работы
+            - Вход: founder / NetError2026! (в настройках Cloudflare/TG задаётся всё остальное)
+            - HWID по железу, откат любого действия ИИ, панель прав, автообновление

@@ -152,7 +152,8 @@ async def run_action(user: dict, perms: dict, action_type: str, args: dict | Non
         elif action_type == "set_setting":
             key = str(args.get("key", ""))
             if key not in {"groq_api_key", "groq_proxy_url", "handler_username", "delay_min", "delay_max",
-                           "target_chats", "search_keywords", "cf_account_id", "cf_api_token", "cf_ai_model"}:
+                           "target_chats", "search_keywords", "cf_account_id", "cf_api_token", "cf_ai_model",
+                           "bot_token", "bot_auto_replace"}:
                 return {"ok": False, "reply": "❌ Недопустимый ключ настройки"}
             before = {"key": key, "value": await store.get_setting(key)}
             await store.set_setting(key, str(args.get("value", "")))

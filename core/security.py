@@ -18,9 +18,10 @@ import sys
 import time
 from pathlib import Path
 
+from core.paths import SECRET_FILE
+
 PBKDF2_ITERATIONS = 210_000
 TOKEN_TTL = 60 * 60 * 24 * 7  # 7 days
-SECRET_FILE = Path(os.environ.get("LICENSE_SECRET_FILE", "runtime/license.secret"))
 _DB = re.compile(r"[^a-f0-9]", re.I)
 
 

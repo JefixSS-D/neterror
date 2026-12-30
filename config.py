@@ -1,5 +1,7 @@
 import os
 
+from core.paths import DB_PATH, MEDIA_DIR, SESSIONS_DIR
+
 DEFAULT_SETTINGS = {
     "api_id": "1234567",
     "api_hash": "your_api_hash",
@@ -32,7 +34,3 @@ DEFAULT_SETTINGS = {
         "одежда барахолка",
     ]),
 }
-
-DB_PATH = os.environ.get("NE_DB_PATH", "data.db")
-SESSIONS_DIR = os.environ.get("NE_SESSIONS_DIR", "sessions")
-MEDIA_DIR = os.environ.get("NE_MEDIA_DIR", "media")

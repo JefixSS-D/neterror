@@ -287,6 +287,17 @@ async def api_bot_auto(request: Request):
     return {"ok": True, "reply": "✅ Автозамена бота обновлена"}
 
 
+@app.post("/api/bot/restart")
+async def api_bot_restart(request: Request):
+    if not request.state.perms.get("bot_manage"):
+        return JSONResponse({"ok": False, "error": "Только основатель"}, status_code=403)
+    token = await store.get_setting("bot_token")
+    if token:
+        from core.bot_manager import restart_bot
+        restart_bot(token)
+    return {"ok": True, "reply": "✅ Telegram-бот перезапущен"}
+
+
 @app.get("/panel/users", response_class=HTMLResponse)
 async def panel_users_page(request: Request):
     if not request.state.perms.get("users_manage"):

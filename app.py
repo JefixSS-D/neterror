@@ -12,9 +12,11 @@ import io
 import os
 import time
 
+from core.paths import resource_path
+
 app = FastAPI()
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
+app.mount("/static", StaticFiles(directory=str(resource_path("static"))), name="static")
+templates = Jinja2Templates(directory=str(resource_path("templates")))
 
 parsing_active = False
 campaigns_active = {}
