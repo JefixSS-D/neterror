@@ -179,7 +179,7 @@ async def generate_reply(account_id: int, incoming_text: str, history: list | No
     if reply.startswith("❌"):
         return {"ok": False, "error": reply}
     if not reply:
-        return {"ok": False, "error": "ИИ вернул пустой ответ — проверь настройки Cloudflare (вкладка «⚙️ Cloudflare / TG»)"}
+        return {"ok": False, "error": "ИИ вернул пустой ответ — проверь настройки Cloudflare («⚙️ Настройки» → ИИ)"}
     return {"ok": True, "reply": reply, "config_missing_text": not bool(cfg.get("text"))}
 
 

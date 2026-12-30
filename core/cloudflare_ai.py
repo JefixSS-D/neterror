@@ -19,6 +19,7 @@ DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 async def ai_config() -> dict:
     return {
+        "enabled": (await get_setting("cf_enabled", "1")) != "0",
         "account_id": os.environ.get("CF_ACCOUNT_ID", "") or await get_setting("cf_account_id"),
         "api_token": os.environ.get("CF_API_TOKEN", "") or await get_setting("cf_api_token"),
         "model": os.environ.get("CF_AI_MODEL", "") or await get_setting("cf_ai_model") or DEFAULT_MODEL,
@@ -28,7 +29,7 @@ async def ai_config() -> dict:
 
 async def ai_ready() -> bool:
     cfg = await ai_config()
-    return bool(cfg["account_id"] and cfg["api_token"])
+    return bool(cfg["enabled"] and cfg["account_id"] and cfg["api_token"])
 
 
 def extract_json(text: str) -> dict:
@@ -57,6 +58,11 @@ async def ask_ai(user_message: str, history: list[dict] | None = None,
                  extra_system: str = "") -> dict:
     """Call Cloudflare Workers AI and return parsed {reply, action, args}."""
     cfg = await ai_config()
+    if not cfg["enabled"]:
+        return {
+            "reply": "❌ Cloudflare AI выключен в настройках («⚙️ Настройки» → ИИ → «ИИ включён»).",
+            "action": "none", "args": {},
+        }
     if not cfg["account_id"] or not cfg["api_token"]:
         return {
             "reply": "❌ Cloudflare AI ещё не настроен: задай CF_ACCOUNT_ID и CF_API_TOKEN на сервере (или в Настройках панели).",

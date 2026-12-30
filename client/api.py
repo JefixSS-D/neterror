@@ -197,6 +197,32 @@ class ClientAPI:
         except Exception:
             pass
 
+    # --- local client preferences (autologin, window tabs, banner...) ---
+    def _prefs_file(self) -> Path:
+        return Path(_paths.DATA_DIR) / "client_prefs.json"
+
+    def get_pref(self, key: str, default=None):
+        try:
+            data = json.loads(self._prefs_file().read_text(encoding="utf-8"))
+            return data.get(key, default) if isinstance(data, dict) else default
+        except Exception:
+            return default
+
+    def set_pref(self, key: str, value) -> None:
+        p = self._prefs_file()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        data[key] = value
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
     def token_login(self) -> dict:
         """Resume the saved session without asking for the password.
 
@@ -204,6 +230,9 @@ class ClientAPI:
         and returns a ROTATED token, which we persist. From another IP the
         server burns the token (code 'ip_changed') — the caller must then
         show the password form."""
+        if self.get_pref("autologin", True) is False:
+            return {"ok": False, "code": "disabled",
+                    "error": "Автовход отключён в настройках («⚙️ Настройки» → Защита)"}
         sess = self.load_session()
         saved_server = (sess.get("server") or "").rstrip("/")
         if not sess.get("token") or (saved_server and saved_server != self.server):

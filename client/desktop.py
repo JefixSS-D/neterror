@@ -471,19 +471,25 @@ class App(ctk.CTk):
             ("users", "👑  Юзеры и права"),
             ("bot", "🤖  TG-бот ( BotFather )"),
             ("prompt", "📝  Промпт ИИ"),
-            ("settings", "⚙️  Cloudflare / TG"),
+            ("settings", "⚙️  Настройки"),
             ("update", "⬆️  Обновление"),
         ]
         self._tab_titles: dict = {}
+        _compact = False
+        try:
+            _compact = self.api.get_pref("compact_menu", False) is True
+        except Exception:
+            pass
+        _btn_h, _btn_pady = (34, 2) if _compact else (40, 3)
         for key, label in items:
             if key.startswith("__sep"):
                 ctk.CTkLabel(sidebar, text=label, font=("Segoe UI Bold", 10), text_color=MUTED,
                              anchor="w").pack(fill="x", padx=18, pady=(10, 1))
                 continue
-            b = ctk.CTkButton(sidebar, text=label, height=40, anchor="w", corner_radius=10,
+            b = ctk.CTkButton(sidebar, text=label, height=_btn_h, anchor="w", corner_radius=10,
                               command=lambda k=key: self.show_tab(k))
             style_button(b)
-            b.pack(fill="x", padx=14, pady=3)
+            b.pack(fill="x", padx=14, pady=_btn_pady)
             self.nav_buttons[key] = b
             self._tab_titles[key] = label.strip()
 
@@ -644,8 +650,13 @@ class App(ctk.CTk):
         self.current_tab = key
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
-        if key == "dashboard":
-            self._show_dashboard_frame()
+        use_windows = True
+        try:
+            use_windows = self.api.get_pref("window_tabs", True) is not False
+        except Exception:
+            pass
+        if key == "dashboard" or not use_windows:
+            self._show_embedded_frame(key)
         else:
             self._open_tab_window(key)
 
@@ -658,7 +669,9 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
-    def _show_dashboard_frame(self):
+    def _show_embedded_frame(self, key: str):
+        """Embedded mode (also used for dashboard): tab frame inside the
+        main window content area, cached like dashboard always was."""
         cache = getattr(self, "_tab_cache", None)
         if cache is None:
             cache = self._tab_cache = {}
@@ -667,7 +680,7 @@ class App(ctk.CTk):
                 fr.grid_remove()
             except Exception:
                 pass
-        frame = cache.get("dashboard")
+        frame = cache.get(key)
         if frame is not None:
             try:
                 exists = frame.winfo_exists()
@@ -675,18 +688,21 @@ class App(ctk.CTk):
                 exists = False
             if exists:
                 frame.grid(row=0, column=0, sticky="nsew")
-                self._run_tab_hook("dashboard")
+                self._run_tab_hook(key)
                 return
-            cache.pop("dashboard", None)
+            cache.pop(key, None)
         frame = ctk.CTkFrame(self.content, fg_color="transparent")
         frame.grid(row=0, column=0, sticky="nsew")
         orig_content = self.content
         self.content = frame  # tab builders pack into self.content
         try:
-            self.tab_dashboard()
+            getattr(self, "tab_" + key)()
         finally:
             self.content = orig_content
-        cache["dashboard"] = frame
+        cache[key] = frame
+
+    def _show_dashboard_frame(self):
+        self._show_embedded_frame("dashboard")
 
     def _open_tab_window(self, key: str):
         wins = getattr(self, "_win_cache", None)
@@ -839,6 +855,12 @@ class App(ctk.CTk):
         """Background version check after login: if a newer exe exists on
         GitHub, show the dashboard banner so the user actually notices
         (the old desktop copy keeps the old version otherwise)."""
+        try:
+            if self.api.get_pref("autoupdate_check", True) is False or self.api.get_pref("update_banner", True) is False:
+                return
+        except Exception:
+            pass
+
         def work():
             try:
                 info = self.api.check_update()
@@ -1059,46 +1081,311 @@ class App(ctk.CTk):
             self.after(0, lambda: self.toast(res.get("reply") or res.get("error", "")))
         threading.Thread(target=work, daemon=True).start()
 
+    # Settings screen (EvoAI-style): left category menu + top sub-tabs +
+    # right scrollable area of setting rows with switches/entries.
+    _SET_CATS = [
+        ("general", "Общие", "Общие"),
+        ("ai", "Cloudflare ИИ", "ИИ"),
+        ("tg", "Telegram", "TG"),
+        ("security", "Защита", "Защита"),
+        ("appearance", "Вид", "Вид"),
+    ]
+    _SET_KEYS = ["cf_account_id", "cf_api_token", "cf_ai_model", "cf_enabled",
+                 "bot_token", "api_id", "api_hash", "handler_username",
+                 "delay_min", "delay_max"]
+
     def tab_settings(self):
         f = self.content
-        ctk.CTkLabel(f, text="⚙️ Настройка Cloudflare AI и Telegram-бота",
-                     font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
-        ctk.CTkLabel(f, text="Всё сохраняется в локальную БД приложения, рядом с exe ничего не лежит",
-                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+        self._set_vals: dict = {}
+        self._set_entries: dict = {}
+        self._set_cat = "general"
+        self._set_bot_auto_var = ctk.BooleanVar(value=True)
+        f.grid_columnconfigure(0, weight=0, minsize=232)
+        f.grid_columnconfigure(1, weight=1)
+        f.grid_rowconfigure(0, weight=1)
 
+        # --- left category menu ---
+        left = ctk.CTkFrame(f, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
+        left.grid(row=0, column=0, sticky="nsew", padx=(16, 8), pady=16)
+        ctk.CTkLabel(left, text="⚙️ Настройки", font=("Segoe UI Bold", 16), text_color=TEXT).pack(anchor="w", padx=14, pady=(14, 8))
+        self._set_cat_btns: dict = {}
+        for key, label, _sub in self._SET_CATS:
+            b = ctk.CTkButton(left, text=label, height=38, anchor="w", corner_radius=10,
+                              command=lambda k=key: self._set_switch_category(k))
+            style_button(b, primary=(key == "general"))
+            b.pack(fill="x", padx=10, pady=2)
+            self._set_cat_btns[key] = b
+        ctk.CTkLabel(left, text="БЫСТРЫЙ ДОСТУП", font=("Segoe UI Bold", 10), text_color=MUTED).pack(anchor="w", padx=14, pady=(14, 2))
+        b = ctk.CTkButton(left, text="💬 ИИ-переписка →", height=38, anchor="w", corner_radius=10,
+                          command=lambda: self.show_tab("aichat"))
+        style_button(b)
+        b.pack(fill="x", padx=10, pady=2)
+        b = ctk.CTkButton(left, text="🤖 TG-бот →", height=38, anchor="w", corner_radius=10,
+                          command=lambda: self.show_tab("bot"))
+        style_button(b)
+        b.pack(fill="x", padx=10, pady=2)
+        self.lbl_set_status = ctk.CTkLabel(left, text="", font=("Segoe UI", 11), text_color=OK, anchor="w", justify="left")
+        self.lbl_set_status.pack(side="bottom", anchor="w", padx=14, pady=14)
+
+        # --- right side: header + sub-tabs + content ---
+        right = ctk.CTkFrame(f, fg_color="transparent")
+        right.grid(row=0, column=1, sticky="nsew", padx=(8, 16), pady=16)
+        head = ctk.CTkFrame(right, fg_color="transparent")
+        head.pack(fill="x", pady=(2, 8))
+        self.lbl_set_title = ctk.CTkLabel(head, text="⚙️ Настройки · Общие", font=("Segoe UI Bold", 19), text_color=TEXT)
+        self.lbl_set_title.pack(side="left")
+        b_close = ctk.CTkButton(head, text="✕", width=40, height=34, corner_radius=9, command=self._set_close_window)
+        style_button(b_close, danger=True)
+        b_close.pack(side="right")
+        try:
+            from core.paths import resource_path
+            _ver = resource_path("VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
+        except Exception:
+            _ver = "1.0.0"
+        ctk.CTkLabel(head, text=f"v{_ver}", font=("Consolas", 12), text_color=MUTED).pack(side="right", padx=10)
+
+        subrow = ctk.CTkFrame(right, fg_color="transparent")
+        subrow.pack(fill="x", pady=(0, 10))
+        self._set_sub_btns: dict = {}
+        for key, _label, sub in self._SET_CATS:
+            b = ctk.CTkButton(subrow, text=sub, width=118, height=34, corner_radius=9,
+                              command=lambda k=key: self._set_switch_category(k))
+            style_button(b, primary=(key == "general"))
+            b.pack(side="left", padx=3)
+            self._set_sub_btns[key] = b
+
+        self.set_content_box = ctk.CTkScrollableFrame(right, fg_color=CARD, corner_radius=14,
+                                                      border_width=1, border_color="#263554")
+        self.set_content_box.pack(fill="both", expand=True)
+
+        # load stored values (local DB, fast — same pattern as before)
         import asyncio
-        keys = ["cf_account_id", "cf_api_token", "cf_ai_model", "bot_token", "api_id", "api_hash"]
-        entries = {}
-        for key, label in zip(keys, [
-            "Cloudflare Account ID", "Cloudflare Workers AI API Token",
-            "Модель ИИ (по умолчанию @cf/meta/llama-3.3-70b-instruct-fp8-fast)",
-            "Токен Telegram-бота (можно создать кнопкой во вкладке «TG-бот»)",
-            "Telegram API ID (с my.telegram.org — нужен для входа аккаунтов)",
-            "Telegram API HASH (с my.telegram.org)",
-        ]):
-            ctk.CTkLabel(f, text=label, font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22, pady=(12, 2))
-            e = ctk.CTkEntry(f, height=38, corner_radius=9, show="•" if "Token" in label else None)
-            enable_paste(e)
-            e.pack(fill="x", padx=22)
-            entries[key] = e
 
-        def load():
-            async def get_vals():
-                from core import store
-                return {k: await store.get_setting(k) for k in keys}
-            vals = asyncio.run(get_vals())
-            for k, e in entries.items():
-                e.insert(0, vals.get(k, ""))
-        load()
+        async def get_vals():
+            from core import store
+            return {k: await store.get_setting(k) for k in self._SET_KEYS}
 
-        def save():
-            for k, e in entries.items():
-                self.api.run_action("set_setting", {"key": k, "value": e.get().strip()})
-            self.api._req("POST", "/api/bot/restart")
-            self.toast("✅ Настройки сохранены, бот и ИИ обновлены", OK)
-        b = ctk.CTkButton(f, text="💾 Сохранить настройки", height=42, corner_radius=10, command=save)
-        style_button(b, primary=True)
-        b.pack(fill="x", padx=22, pady=16)
+        try:
+            self._set_vals = asyncio.run(get_vals())
+        except Exception:
+            self._set_vals = {}
+
+        def load_bot_auto():
+            try:
+                st = self.api.bot_status()
+            except Exception:
+                return
+            if isinstance(st, dict) and "auto_replace" in st:
+                self.after(0, lambda: self._set_bot_auto_var.set(bool(st.get("auto_replace", True))))
+        threading.Thread(target=load_bot_auto, daemon=True).start()
+
+        self._set_update_status_lines()
+        self._set_render_category()
+
+    def _set_close_window(self):
+        wins = getattr(self, "_win_cache", {}) or {}
+        win = wins.pop("settings", None)
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        try:
+            self.show_tab("dashboard")
+        except Exception:
+            pass
+
+    def _set_update_status_lines(self):
+        try:
+            auto = self.api.get_pref("autologin", True) is not False
+            wins = self.api.get_pref("window_tabs", True) is not False
+            ai_on = str(getattr(self, "_set_vals", {}).get("cf_enabled", "1")) != "0"
+            self.lbl_set_status.configure(
+                text=f"● авто-вход: {'вкл' if auto else 'выкл'}\n"
+                     f"● ИИ: {'вкл' if ai_on else 'выкл'}\n"
+                     f"● окна вкладок: {'вкл' if wins else 'выкл'}")
+        except Exception:
+            pass
+
+    def _set_switch_category(self, cat: str):
+        self._set_cat = cat
+        for k, b in getattr(self, "_set_cat_btns", {}).items():
+            style_button(b, primary=(k == cat))
+        for k, b in getattr(self, "_set_sub_btns", {}).items():
+            style_button(b, primary=(k == cat))
+        label = dict((k, lbl) for k, lbl, _s in self._SET_CATS).get(cat, cat)
+        try:
+            self.lbl_set_title.configure(text=f"⚙️ Настройки · {label}")
+        except Exception:
+            pass
+        self._set_render_category()
+
+    def _set_row(self, parent, label_text: str):
+        row = ctk.CTkFrame(parent, fg_color=CARD2, corner_radius=10, border_width=1, border_color="#263554")
+        row.pack(fill="x", pady=4, padx=8)
+        ctk.CTkLabel(row, text=label_text, font=("Segoe UI", 13), text_color=TEXT).pack(side="left", padx=14, pady=10)
+        return row
+
+    def _set_switch(self, parent, label_text: str, var, command):
+        row = self._set_row(parent, label_text)
+        sw = ctk.CTkSwitch(row, text="", variable=var, button_color=ACCENT2,
+                           progress_color="#2563eb", command=command)
+        sw.pack(side="right", padx=14)
+        return row
+
+    def _set_entry_row(self, parent, label_text: str, key: str, show=None):
+        row = self._set_row(parent, label_text)
+        e = ctk.CTkEntry(row, height=36, corner_radius=8, width=360, show=show)
+        enable_paste(e)
+        val = (getattr(self, "_set_vals", {}) or {}).get(key, "") or ""
+        if val:
+            e.insert(0, val)
+        e.pack(side="right", padx=12, pady=6)
+        self._set_entries[key] = e
+        return row
+
+    def _set_info_row(self, parent, label_text: str, value: str):
+        row = self._set_row(parent, label_text)
+        ctk.CTkLabel(row, text=value, font=("Segoe UI", 12), text_color=MUTED).pack(side="right", padx=14)
+        return row
+
+    def _set_button_row(self, parent, label_text: str, btn_text: str, command, primary=False, danger=False):
+        row = self._set_row(parent, label_text)
+        b = ctk.CTkButton(row, text=btn_text, height=36, corner_radius=9, command=command)
+        style_button(b, primary=primary, danger=danger)
+        b.pack(side="right", padx=12, pady=6)
+        return row
+
+    def _set_pref_from_switch(self, key: str, var):
+        val = bool(var.get())
+        try:
+            self.api.set_pref(key, val)
+        except Exception:
+            pass
+        self._set_update_status_lines()
+        names = {"autologin": "Автовход", "autoupdate_check": "Проверка обновлений",
+                 "update_banner": "Баннер обновления", "window_tabs": "Окна вкладок",
+                 "compact_menu": "Компактное меню"}
+        self.toast(f"✅ {names.get(key, key)}: {'вкл' if val else 'выкл'}", OK)
+
+    def _set_pref_switch(self, parent, label_text: str, key: str, default=True):
+        var = ctk.BooleanVar(value=self.api.get_pref(key, default) is not False)
+        return self._set_switch(parent, label_text, var,
+                                command=lambda v=var, k=key: self._set_pref_from_switch(k, v))
+
+    def _set_cf_enabled(self, var):
+        val = "1" if bool(var.get()) else "0"
+        self._set_vals["cf_enabled"] = val
+        self._set_update_status_lines()
+
+        def work():
+            res = self.api.run_action("set_setting", {"key": "cf_enabled", "value": val})
+            msg = res.get("reply") or res.get("error", "Ошибка")
+            self.after(0, lambda: self.toast(msg, OK if res.get("ok") else BAD))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_bot_auto_toggle(self):
+        val = bool(self._set_bot_auto_var.get())
+
+        def work():
+            res = self.api.bot_auto_replace(val)
+            msg = res.get("reply") or res.get("error", "Ошибка")
+            self.after(0, lambda: self.toast(msg, OK if res.get("ok") else BAD))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_save_entries(self, keys: list):
+        items = [(k, self._set_entries[k].get().strip()) for k in keys if k in getattr(self, "_set_entries", {})]
+
+        def work():
+            ok = True
+            for k, v in items:
+                res = self.api.run_action("set_setting", {"key": k, "value": v})
+                if res.get("ok"):
+                    self._set_vals[k] = v
+                else:
+                    ok = False
+            if "bot_token" in keys:
+                try:
+                    self.api._req("POST", "/api/bot/restart")
+                except Exception:
+                    pass
+            self.after(0, lambda: self.toast("✅ Настройки сохранены" if ok else "⚠️ Часть настроек не сохранилась", OK if ok else BAD))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_copy_hwid(self):
+        hwid = str(getattr(self.api, "hwid", "") or "")
+        if not hwid:
+            self.toast("HWID не определён", BAD)
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(hwid)
+            self.toast("✅ HWID скопирован", OK)
+        except Exception as e:
+            self.toast(f"Не скопировалось: {e}", BAD)
+
+    def _set_render_category(self):
+        box = self.set_content_box
+        for w in box.winfo_children():
+            w.destroy()
+        self._set_entries = {}
+        cat = getattr(self, "_set_cat", "general")
+        if cat == "ai":
+            var = ctk.BooleanVar(value=str((self._set_vals or {}).get("cf_enabled", "1")) != "0")
+            self._set_switch(box, "ИИ включён (Cloudflare)", var,
+                             command=lambda v=var: self._set_cf_enabled(v))
+            self._set_entry_row(box, "Cloudflare Account ID", "cf_account_id")
+            self._set_entry_row(box, "Cloudflare Workers AI API Token", "cf_api_token", show="•")
+            self._set_entry_row(box, "Модель ИИ", "cf_ai_model")
+            ctk.CTkLabel(box, text="Токен хранится только на сервере/в локальной БД — в exe его нет. Сюда вписывается сам основатель, мне токен не присылать.",
+                         font=("Segoe UI", 11), text_color=MUTED, wraplength=640, justify="left").pack(anchor="w", padx=16, pady=(4, 0))
+            b = ctk.CTkButton(box, text="💾 Сохранить ключи ИИ", height=42, corner_radius=10,
+                              command=lambda: self._set_save_entries(["cf_account_id", "cf_api_token", "cf_ai_model"]))
+            style_button(b, primary=True)
+            b.pack(fill="x", padx=12, pady=10)
+        elif cat == "tg":
+            self._set_switch(box, "Автозамена TG-бота при блокировке", self._set_bot_auto_var,
+                             command=self._set_bot_auto_toggle)
+            self._set_entry_row(box, "Telegram API ID (my.telegram.org)", "api_id")
+            self._set_entry_row(box, "Telegram API HASH", "api_hash", show="•")
+            self._set_entry_row(box, "Токен Telegram-бота", "bot_token", show="•")
+            self._set_entry_row(box, "Handler для рассылки (@…)", "handler_username")
+            self._set_entry_row(box, "Пауза перед отправкой, мин. сек", "delay_min")
+            self._set_entry_row(box, "Пауза перед отправкой, макс. сек", "delay_max")
+            self._set_button_row(box, "Создать бота через BotFather", "Открыть 🤖",
+                                 lambda: self.show_tab("bot"))
+            b = ctk.CTkButton(box, text="💾 Сохранить настройки Telegram", height=42, corner_radius=10,
+                              command=lambda: self._set_save_entries(
+                                  ["api_id", "api_hash", "bot_token", "handler_username", "delay_min", "delay_max"]))
+            style_button(b, primary=True)
+            b.pack(fill="x", padx=12, pady=10)
+        elif cat == "security":
+            user = getattr(self.api, "user", {}) or {}
+            self._set_info_row(box, "Логин", str(user.get("login") or "—"))
+            self._set_info_row(box, "Роль", str(user.get("role") or "—").upper())
+            self._set_info_row(box, "HWID этого ПК", str(getattr(self.api, "hwid", "") or "—"))
+            self._set_button_row(box, "HWID этого ПК", "📋 Копировать", self._set_copy_hwid)
+            self._set_button_row(box, "Сменить пароль", "🔑 Открыть", self.change_password_dialog, primary=True)
+            self._set_button_row(box, "Выйти из аккаунта", "🚪 Выйти", self.do_logout, danger=True)
+            ctk.CTkLabel(box, text="Автовход работает только с того же IP, с которого был введён пароль. Сменился IP — попросит пароль заново (так задумано).",
+                         font=("Segoe UI", 11), text_color=MUTED, wraplength=640, justify="left").pack(anchor="w", padx=16, pady=(4, 0))
+        elif cat == "appearance":
+            self._set_pref_switch(box, "Разделы в отдельных окнах", "window_tabs", True)
+            ctk.CTkLabel(box, text="Выключи — и все разделы снова будут внутри главного окна, по-старому.",
+                         font=("Segoe UI", 11), text_color=MUTED).pack(anchor="w", padx=16, pady=(0, 4))
+            self._set_pref_switch(box, "Компактное меню слева", "compact_menu", False)
+            ctk.CTkLabel(box, text="Применится со следующего входа.",
+                         font=("Segoe UI", 11), text_color=MUTED).pack(anchor="w", padx=16, pady=(0, 4))
+            self._set_button_row(box, "Проверить обновление", "Открыть ⬆️",
+                                 lambda: self.show_tab("update"))
+        else:  # general
+            self._set_pref_switch(box, "Автовход без пароля (тот же IP)", "autologin", True)
+            self._set_pref_switch(box, "Проверять обновления при запуске", "autoupdate_check", True)
+            self._set_pref_switch(box, "Показывать баннер новой версии", "update_banner", True)
+            self._set_button_row(box, "ИИ-переписка аккаунта (текст + картинка + промпт)", "Открыть 💬",
+                                 lambda: self.show_tab("aichat"), primary=True)
+            self._set_button_row(box, "Проверить обновление", "Открыть ⬆️",
+                                 lambda: self.show_tab("update"))
 
     # ------------------------------------------------------------------
     # TG ACCOUNTS (QR / phone login inside the exe)
@@ -1110,7 +1397,7 @@ class App(ctk.CTk):
         self._acc_rendered_key = None
         f = self.content
         ctk.CTkLabel(f, text="📱 Telegram-аккаунты", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 4))
-        ctk.CTkLabel(f, text="Сессии хранятся на сервере (в exe — в скрытой папке AppData). API ID/HASH задаются во вкладке «⚙️ Cloudflare / TG».",
+        ctk.CTkLabel(f, text="Сессии хранятся на сервере (в exe — в скрытой папке AppData). API ID/HASH задаются в «⚙️ Настройки» → Telegram.",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
 
         self.acc_list_frame = ctk.CTkFrame(f, fg_color="transparent")

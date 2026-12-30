@@ -32,7 +32,7 @@ async def _cfg() -> tuple[int, str]:
     if not api_id.isdigit() or not api_hash or api_id == "1234567":
         raise ValueError(
             "Не настроены api_id/api_hash для входа в Telegram. "
-            "Заполни их во вкладке «⚙️ Cloudflare / TG» в exe (значения — с my.telegram.org)."
+            "Заполни их во вкладке «⚙️ Настройки» → Telegram в exe (значения — с my.telegram.org)."
         )
     return int(api_id), api_hash
 

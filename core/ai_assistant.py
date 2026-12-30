@@ -153,7 +153,7 @@ async def run_action(user: dict, perms: dict, action_type: str, args: dict | Non
             key = str(args.get("key", ""))
             _allowed_keys = {"groq_api_key", "groq_proxy_url", "handler_username", "delay_min", "delay_max",
                              "target_chats", "search_keywords", "cf_account_id", "cf_api_token", "cf_ai_model",
-                             "bot_token", "bot_auto_replace", "api_id", "api_hash"}
+                             "bot_token", "bot_auto_replace", "api_id", "api_hash", "cf_enabled"}
             _is_aichat_cfg = key.startswith("aichat_cfg_") and key[len("aichat_cfg_"):].isdigit()
             if key not in _allowed_keys and not _is_aichat_cfg:
                 return {"ok": False, "reply": "❌ Недопустимый ключ настройки"}
