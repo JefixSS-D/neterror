@@ -27,8 +27,26 @@ jobs:
       # Entry point MUST be the root-level main_desktop.py (not client/desktop.py),
       # otherwise PyInstaller cannot resolve/bundle the client.* and core.* packages
       # and the exe crashes on launch with "No module named 'client'".
-      - name: Build EXE (PyInstaller)
+      # PyArmor-obfuscated build is tried first and only shipped if bundle
+      # verification (modules + customtkinter assets) passes; otherwise the
+      # plain PyInstaller build below is used as a safe fallback.
+      - name: Build EXE (PyArmor obfuscated)
+        id: build_obf
+        continue-on-error: true
+        run: |
+          pyarmor gen --pack FC -r main_desktop.py
+          if (Test-Path dist\main_desktop.exe) { Move-Item -Force dist\main_desktop.exe dist\net_error_bot.exe }
+          elseif (Test-Path dist\main_desktop\main_desktop.exe) { Move-Item -Force dist\main_desktop\main_desktop.exe dist\net_error_bot.exe }
+
+      - name: Verify obfuscated EXE
+        id: verify_obf
+        if: steps.build_obf.outcome == 'success'
+        continue-on-error: true
+        run: python tools/verify_bundle.py dist/net_error_bot.exe
+
+      - name: Build EXE (PyInstaller plain)
         id: build
+        if: steps.build_obf.outcome != 'success' || steps.verify_obf.outcome != 'success'
         run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart --hidden-import qrcode main_desktop.py
 
       - name: Build EXE (console/diagnostic)
@@ -40,19 +58,19 @@ jobs:
         run: python tools/verify_bundle.py dist/net_error_bot.exe
 
       - name: Publish GitHub Release
-        if: steps.build.outcome == 'success' && steps.build_console.outcome == 'success' && steps.verify.outcome == 'success'
+        if: steps.verify.outcome == 'success' && steps.build_console.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.7
-          name: net_error_bot v1.0.7
+          tag_name: v1.0.8
+          name: net_error_bot v1.0.8
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.7 — всё в одном .exe (без VPS и без домена)
-            НОВОЕ в v1.0.7: вкладка «📱 TG-аккаунты» прямо в exe — вход в Telegram по QR-коду (Настройки → Устройства) или по номеру+коду, список аккаунтов, проверка спама и удаление. Плюс фикс входа основателя (v1.0.6).
-            Экран теперь показывает живой этап загрузки и прошедшие секунды, ошибки пишутся в %LOCALAPPDATA%\net_error_bot\startup.log и показываются на экране.
+            net_error_bot v1.0.8 — всё в одном .exe (без VPS и без домена)
+            НОВОЕ: обновление теперь заменяет exe на месте и перезапускается само (GitHub сам не открывается, когда обновления нет).
+            Вкладки в exe: 📱 TG-аккаунты (QR + телефон), 🔥 Прогрев, 📣 Рассылка, 🔎 Парсинг и чаты, 👑 Юзеры и права, 🤖 TG-бот, 📝 Промпт ИИ, ⚙️ Cloudflare / TG.
             Перед запуском закройте старые процессы net_error_bot.exe в Диспетчер задач и кликайте ОДИН раз
             (первый запуск распаковывает exe и стартует сервер — до 20–30 секунд).
             - net_error_bot.exe — обычная оконная версия

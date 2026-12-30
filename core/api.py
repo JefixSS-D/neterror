@@ -62,7 +62,7 @@ async def auth_guard(request: Request, call_next):
         feature = {
             "ai": "ai_chat", "users": "users_manage", "settings": "settings",
             "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
-            "accounts": "accounts",
+            "accounts": "accounts", "campaigns": "campaigns", "chats": "parsing",
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
@@ -409,6 +409,86 @@ async def api_accounts_check_spam(request: Request, account_id: int):
 
     asyncio.create_task(spam_check.check_spam(account_id))
     return {"ok": True, "reply": "Проверка спама запущена"}
+
+
+@app.get("/api/campaigns")
+async def api_campaigns_list(request: Request):
+    import aiosqlite
+
+    from config import DB_PATH
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM campaigns ORDER BY id DESC LIMIT 100")
+        rows = await cur.fetchall()
+    return {"ok": True, "campaigns": [dict(r) for r in rows]}
+
+
+@app.post("/api/campaigns/create")
+async def api_campaigns_create(request: Request):
+    import aiosqlite
+    import database as legacy_db
+    import sender
+    from core import tg_accounts
+
+    data = await request.json()
+    texts = [str(t).strip() for t in (data.get("texts") or []) if str(t).strip()]
+    account_ids = [int(x) for x in (data.get("account_ids") or [])]
+    if not texts:
+        return JSONResponse({"ok": False, "error": "Добавь хотя бы один текст рассылки"}, status_code=400)
+    try:
+        await tg_accounts._cfg()  # validates api_id/api_hash before starting anything
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=400)
+
+    from config import DB_PATH
+
+    template_ids: list[int] = []
+    async with aiosqlite.connect(DB_PATH) as db:
+        for text in texts:
+            cur = await db.execute("INSERT INTO templates (text) VALUES (?)", (text,))
+            template_ids.append(int(cur.lastrowid))
+        await db.commit()
+    cid = await legacy_db.save_campaign(
+        str(data.get("name") or "Кампания")[:100],
+        str(data.get("handler") or "").strip(),
+        ",".join(str(i) for i in account_ids),
+        ",".join(str(i) for i in template_ids),
+    )
+    await legacy_db.set_campaign_status(cid, "active")
+    asyncio.create_task(sender.send_campaign(cid))
+    return {"ok": True, "id": cid, "reply": f"✅ Кампания #{cid} создана и запущена"}
+
+
+@app.post("/api/campaigns/{campaign_id}/start")
+async def api_campaigns_start(request: Request, campaign_id: int):
+    import database as legacy_db
+    import sender
+
+    await legacy_db.set_campaign_status(campaign_id, "active")
+    asyncio.create_task(sender.send_campaign(campaign_id))
+    return {"ok": True, "reply": f"✅ Кампания #{campaign_id} запущена"}
+
+
+@app.post("/api/campaigns/{campaign_id}/stop")
+async def api_campaigns_stop(request: Request, campaign_id: int):
+    import database as legacy_db
+
+    await legacy_db.set_campaign_status(campaign_id, "paused")
+    return {"ok": True, "reply": f"⏸ Кампания #{campaign_id} остановлена"}
+
+
+@app.get("/api/chats")
+async def api_chats_list(request: Request):
+    import aiosqlite
+
+    from config import DB_PATH
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM chats ORDER BY members_count DESC LIMIT 300")
+        rows = await cur.fetchall()
+    return {"ok": True, "chats": [dict(r) for r in rows]}
 
 
 @app.get("/panel/users", response_class=HTMLResponse)

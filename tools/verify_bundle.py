@@ -58,7 +58,10 @@ def main() -> int:
     if not any(n.startswith("main_desktop") for n in entry_names):
         print("FAIL: main_desktop entry script not found in exe (wrong entrypoint used?)")
         return 1
-    print("OK: client.* and core.* are bundled in the exe")
+    if not any("customtkinter" in n.replace("\\", "/") for n in entry_names):
+        print("FAIL: customtkinter data/assets not found in exe (GUI would render broken)")
+        return 1
+    print("OK: client.* and core.* are bundled in the exe, customtkinter assets present")
     return 0
 
 

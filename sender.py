@@ -37,6 +37,11 @@ async def send_campaign(campaign_id):
     idle_rounds = 0
 
     for user in users:
+        # Уважаем паузу из панели/exe (статус кампании может меняться на ходу)
+        current = await db.get_campaign(campaign_id)
+        if current and current[5] == "paused":
+            print("[sender] кампания на паузе — остановка цикла отправки")
+            break
         # Берём активный аккаунт без спам-блока (с учётом списка кампании)
         accs = await db.get_active_accounts()
         if allowed_accs is not None:
