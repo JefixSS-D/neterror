@@ -289,7 +289,7 @@ class App(ctk.CTk):
         login, password = self.e_login.get().strip(), self.e_pass.get()
 
         def work():
-            res = self.api.login(login, password)
+            res = self.api.login(login, password, bind_hwid=True)
             if not res.get("ok"):
                 self.after(0, lambda: self.lbl_login_status.configure(text=res.get("error", "Ошибка входа"), text_color=BAD))
                 return

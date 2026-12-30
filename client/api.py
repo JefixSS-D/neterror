@@ -40,7 +40,10 @@ class ClientAPI:
         except Exception as e:
             return {"ok": False, "error": f"Нет связи с сервером: {str(e)[:120]}"}
 
-    def login(self, login: str, password: str, bind_hwid: bool = False) -> dict:
+    def login(self, login: str, password: str, bind_hwid: bool = True) -> dict:
+        # bind_hwid=True is safe: the server only honors it for the founder
+        # account (first-login hardware binding); regular users must be
+        # whitelisted by the founder beforehand.
         res = self._req("POST", "/api/auth/login", json={
             "login": login, "password": password, "hwid": self.hwid, "bind_hwid": bind_hwid,
         })

@@ -192,8 +192,17 @@ async def authenticate(login: str, password: str, hwid: str, bind_hwid: bool = F
             await db.commit()
         await audit(user["id"], "hwid_bind", f"Первая привязка HWID {hwid}")
     elif bound != hwid:
-        await audit(user["id"], "hwid_denied", f"Попытка входа с {hwid}, ожидался {bound}")
-        return None
+        if user["role"] == "founder" and bind_hwid:
+            # Password already verified above. Founder may rebind after a
+            # hardware/fingerprint change (e.g. new disk, failed CIM query);
+            # every rebind is audited. Regular users stay strictly denied.
+            async with conn() as db:
+                await db.execute("UPDATE panel_users SET hwid=? WHERE id=?", (hwid, user["id"]))
+                await db.commit()
+            await audit(user["id"], "hwid_rebind", f"HWID перепривязан: {bound} -> {hwid}")
+        else:
+            await audit(user["id"], "hwid_denied", f"Попытка входа с {hwid}, ожидался {bound}")
+            return None
 
     token = make_token(user["id"], hwid)
     async with conn() as db:

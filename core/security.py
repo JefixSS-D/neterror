@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from core.paths import SECRET_FILE
+from core.paths import DATA_DIR, SECRET_FILE
 
 PBKDF2_ITERATIONS = 210_000
 TOKEN_TTL = 60 * 60 * 24 * 7  # 7 days
@@ -81,10 +81,28 @@ def raw_hardware_fingerprint() -> str:
 
 @functools.lru_cache(maxsize=1)
 def get_hwid() -> str:
-    """Stable hardware ID: HWID-<32 hex chars> (cached: spawns PowerShell once)."""
+    """Stable hardware ID: HWID-<32 hex chars>.
+
+    Computed once, then persisted to DATA_DIR/hwid.txt and reused on every
+    run — hardware probing (PowerShell/CIM) can transiently fail or vary,
+    and a changing HWID would lock the user out of their own bound account.
+    """
+    cache_path = DATA_DIR / "hwid.txt"
+    try:
+        cached = normalize_hwid(cache_path.read_text(encoding="utf-8").strip())
+        if cached:
+            return cached
+    except Exception:
+        pass
     raw = raw_hardware_fingerprint()
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
-    return f"HWID-{digest.upper()}"
+    hwid = f"HWID-{digest.upper()}"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(hwid, encoding="utf-8")
+    except Exception:
+        pass
+    return hwid
 
 
 def normalize_hwid(value: str) -> str:
