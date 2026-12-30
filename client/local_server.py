@@ -80,7 +80,31 @@ def start_local_server(port: int = 8765, progress=None) -> str:
     from core.api import app
 
     stage("Серверные модули загружены. Запуск потока сервера…")
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # NOTE: uvicorn's default log_config crashes in a windowed exe with
+    # ValueError("Unable to configure formatter 'default'") because its
+    # DefaultFormatter calls sys.stdout.isatty() and sys.stdout is None
+    # without a console. Use plain formatters + a file handler instead.
+    log_config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {"default": {"fmt": "%(levelname)s %(name)s: %(message)s"}},
+        "handlers": {
+            "default": {
+                "class": "logging.FileHandler",
+                "formatter": "default",
+                "filename": str(DATA_DIR / "server.log"),
+            }
+        },
+        "loggers": {
+            "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            "uvicorn.access": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            "uvicorn.error": {"level": "INFO"},
+        },
+    }
+    config = uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_level="warning", access_log=False, log_config=log_config
+    )
     server = uvicorn.Server(config)
     errors: list[BaseException] = []
 

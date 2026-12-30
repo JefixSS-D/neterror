@@ -48,6 +48,28 @@ def style_button(btn, primary=False, danger=False):
                       border_width=1, border_color="#2a3a5e")
 
 
+def _plural(n: int, forms: tuple[str, str, str]) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return forms[0]
+    if 2 <= n % 10 <= 4 and not (12 <= n % 100 <= 14):
+        return forms[1]
+    return forms[2]
+
+
+def _format_elapsed(total_seconds: int) -> str:
+    """Human Russian duration: '5 секунд', '1 минута 5 секунд', '1 час 2 минуты 3 секунды'."""
+    seconds = total_seconds % 60
+    minutes = (total_seconds // 60) % 60
+    hours = total_seconds // 3600
+    parts: list[str] = []
+    if hours:
+        parts.append(f"{hours} {_plural(hours, ('час', 'часа', 'часов'))}")
+    if hours or total_seconds >= 60:
+        parts.append(f"{minutes} {_plural(minutes, ('минута', 'минуты', 'минут'))}")
+    parts.append(f"{seconds} {_plural(seconds, ('секунда', 'секунды', 'секунд'))}")
+    return " ".join(parts)
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -79,9 +101,9 @@ class App(ctk.CTk):
         threading.Thread(target=self._boot, daemon=True, name="neterror-boot").start()
 
     def _refresh_splash(self):
-        elapsed = int(time.time() - self._boot_started)
+        elapsed = _format_elapsed(int(time.time() - self._boot_started))
         self.lbl_startup.configure(
-            text=f"⏳ {self._boot_stage}\nПрошло уже {elapsed} с — не кликай несколько раз подряд."
+            text=f"⏳ {self._boot_stage}\nПрошло уже {elapsed} — не кликай несколько раз подряд."
         )
 
     def _boot_tick(self):
