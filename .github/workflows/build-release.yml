@@ -29,11 +29,11 @@ jobs:
       # and the exe crashes on launch with "No module named 'client'".
       - name: Build EXE (PyInstaller)
         id: build
-        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart main_desktop.py
+        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart --hidden-import qrcode main_desktop.py
 
       - name: Build EXE (console/diagnostic)
         id: build_console
-        run: pyinstaller --noconfirm --onefile --clean --name net_error_bot_console --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart main_desktop.py
+        run: pyinstaller --noconfirm --onefile --clean --name net_error_bot_console --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart --hidden-import qrcode main_desktop.py
 
       - name: Verify bundled modules inside EXE
         id: verify
@@ -43,15 +43,15 @@ jobs:
         if: steps.build.outcome == 'success' && steps.build_console.outcome == 'success' && steps.verify.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.6
-          name: net_error_bot v1.0.6
+          tag_name: v1.0.7
+          name: net_error_bot v1.0.7
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.6 — всё в одном .exe (без VPS и без домена)
-            ИСПРАВЛЕНО vs v1.0.5: вход основателя — клиент exe не отправлял флаг привязки HWID, сервер не пускал при правильном пароле. Теперь привязывается при первом входе, HWID сохраняется на диск (не плавает), основатель может перепривязать железо после смены.
+            net_error_bot v1.0.7 — всё в одном .exe (без VPS и без домена)
+            НОВОЕ в v1.0.7: вкладка «📱 TG-аккаунты» прямо в exe — вход в Telegram по QR-коду (Настройки → Устройства) или по номеру+коду, список аккаунтов, проверка спама и удаление. Плюс фикс входа основателя (v1.0.6).
             Экран теперь показывает живой этап загрузки и прошедшие секунды, ошибки пишутся в %LOCALAPPDATA%\net_error_bot\startup.log и показываются на экране.
             Перед запуском закройте старые процессы net_error_bot.exe в Диспетчер задач и кликайте ОДИН раз
             (первый запуск распаковывает exe и стартует сервер — до 20–30 секунд).

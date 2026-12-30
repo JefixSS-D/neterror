@@ -3,3 +3,4 @@ customtkinter
 pillow
 pyinstaller
 pyarmor
+qrcode

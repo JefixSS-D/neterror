@@ -326,6 +326,7 @@ class App(ctk.CTk):
             ("message", "✍️  ИИ-рассылка"),
             ("users", "👑  Юзеры и права"),
             ("bot", "🤖  TG-бот ( BotFather )"),
+            ("accounts", "📱  TG-аккаунты"),
             ("prompt", "📝  Промпт ИИ"),
             ("settings", "⚙️  Cloudflare / TG"),
             ("update", "⬆️  Обновление"),
@@ -396,7 +397,7 @@ class App(ctk.CTk):
     def _rebuild_nav_visibility(self):
         perms = self.api.permissions
         for key, btn in self.nav_buttons.items():
-            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage"}.get(key)
+            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage", "accounts": "accounts"}.get(key)
             if need:
                 btn.configure(state="normal" if perms.get(need) else "disabled")
 
@@ -433,6 +434,7 @@ class App(ctk.CTk):
         self.lbl_conn.configure(text=text[:90], text_color=color)
 
     def show_tab(self, key: str):
+        self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
         self.current_tab = key
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
@@ -678,12 +680,14 @@ class App(ctk.CTk):
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
 
         import asyncio
-        keys = ["cf_account_id", "cf_api_token", "cf_ai_model", "bot_token"]
+        keys = ["cf_account_id", "cf_api_token", "cf_ai_model", "bot_token", "api_id", "api_hash"]
         entries = {}
         for key, label in zip(keys, [
             "Cloudflare Account ID", "Cloudflare Workers AI API Token",
             "Модель ИИ (по умолчанию @cf/meta/llama-3.3-70b-instruct-fp8-fast)",
             "Токен Telegram-бота (можно создать кнопкой во вкладке «TG-бот»)",
+            "Telegram API ID (с my.telegram.org — нужен для входа аккаунтов)",
+            "Telegram API HASH (с my.telegram.org)",
         ]):
             ctk.CTkLabel(f, text=label, font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22, pady=(12, 2))
             e = ctk.CTkEntry(f, height=38, corner_radius=9, show="•" if "Token" in label else None)
@@ -708,6 +712,254 @@ class App(ctk.CTk):
         b = ctk.CTkButton(f, text="💾 Сохранить настройки", height=42, corner_radius=10, command=save)
         style_button(b, primary=True)
         b.pack(fill="x", padx=22, pady=16)
+
+    # ------------------------------------------------------------------
+    # TG ACCOUNTS (QR / phone login inside the exe)
+    # ------------------------------------------------------------------
+    def tab_accounts(self):
+        self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1
+        self._acc_login_id = None
+        self._acc_last_url = None
+        self._acc_rendered_key = None
+        f = self.content
+        ctk.CTkLabel(f, text="📱 Telegram-аккаунты", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 4))
+        ctk.CTkLabel(f, text="Сессии хранятся на сервере (в exe — в скрытой папке AppData). API ID/HASH задаются во вкладке «⚙️ Cloudflare / TG».",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+
+        self.acc_list_frame = ctk.CTkFrame(f, fg_color="transparent")
+        self.acc_list_frame.pack(fill="x", padx=22, pady=(10, 4))
+
+        btn_row = ctk.CTkFrame(f, fg_color="transparent")
+        btn_row.pack(fill="x", padx=22, pady=6)
+        b_qr = ctk.CTkButton(btn_row, text="📷 Войти по QR-коду", height=40, corner_radius=10, command=self._acc_start_qr)
+        style_button(b_qr, primary=True)
+        b_qr.pack(side="left")
+        b_ref = ctk.CTkButton(btn_row, text="🔄 Обновить список", height=40, corner_radius=10, command=self._acc_refresh_accounts)
+        style_button(b_ref)
+        b_ref.pack(side="left", padx=8)
+
+        self.acc_qr_label = ctk.CTkLabel(f, text="", font=("Segoe UI", 12), text_color=MUTED)
+        self.acc_hint_label = ctk.CTkLabel(f, text="", font=("Segoe UI", 12), text_color=MUTED, wraplength=900)
+        self.acc_hint_label.pack(anchor="w", padx=22)
+        self.acc_pending_frame = ctk.CTkFrame(f, fg_color="transparent")
+        self.acc_pending_frame.pack(fill="x", padx=22, pady=4)
+
+        phone_row = ctk.CTkFrame(f, fg_color="transparent")
+        phone_row.pack(fill="x", padx=22, pady=(8, 4))
+        ctk.CTkLabel(phone_row, text="Или по номеру:", font=("Segoe UI", 12), text_color=MUTED).pack(side="left")
+        self.e_acc_phone = ctk.CTkEntry(phone_row, placeholder_text="+37529...", height=38, corner_radius=9)
+        enable_paste(self.e_acc_phone)
+        self.e_acc_phone.pack(side="left", fill="x", expand=True, padx=10)
+        b_code = ctk.CTkButton(phone_row, text="Получить код", height=38, corner_radius=9, command=self._acc_start_phone)
+        style_button(b_code)
+        b_code.pack(side="left")
+
+        self._acc_refresh_accounts()
+
+    def _acc_refresh_accounts(self):
+        def work():
+            res = self.api.accounts()
+            self.after(0, lambda: self._acc_render_accounts(res.get("accounts") or []))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _acc_render_accounts(self, accounts: list):
+        for w in self.acc_list_frame.winfo_children():
+            w.destroy()
+        if not accounts:
+            ctk.CTkLabel(self.acc_list_frame, text="Аккаунтов пока нет — добавь по QR или по номеру ниже.",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", pady=4)
+            return
+        for acc in accounts:
+            row = ctk.CTkFrame(self.acc_list_frame, fg_color=CARD2, corner_radius=10)
+            row.pack(fill="x", pady=3)
+            text = (f"📱 {acc.get('phone')} · {acc.get('status')} · спам: {acc.get('spam_status')} "
+                    f"· отправлено сегодня: {acc.get('sent_today')}")
+            ctk.CTkLabel(row, text=text, font=("Segoe UI", 12), text_color=TEXT).pack(side="left", padx=12, pady=8)
+            b_spam = ctk.CTkButton(row, text="🛡 Спам", width=76, height=30, corner_radius=8,
+                                   command=lambda aid=acc["id"]: self._acc_spam(aid))
+            style_button(b_spam)
+            b_spam.pack(side="right", padx=(4, 10))
+            b_del = ctk.CTkButton(row, text="🗑", width=40, height=30, corner_radius=8,
+                                  command=lambda aid=acc["id"]: self._acc_delete(aid))
+            style_button(b_del, danger=True)
+            b_del.pack(side="right")
+
+    def _acc_delete(self, account_id: int):
+        def work():
+            self.api.delete_account(account_id)
+            self.after(0, self._acc_refresh_accounts)
+        threading.Thread(target=work, daemon=True).start()
+        self.toast("Аккаунт удалён", OK)
+
+    def _acc_spam(self, account_id: int):
+        threading.Thread(target=lambda: self.api.check_account_spam(account_id), daemon=True).start()
+        self.toast("🛡 Проверка спама запущена — обнови список через минуту", ACCENT)
+
+    def _acc_clear_pending(self):
+        for w in self.acc_pending_frame.winfo_children():
+            w.destroy()
+        self._acc_rendered_key = None
+
+    def _render_qr(self, url: str):
+        def work():
+            try:
+                import qrcode
+
+                qr = qrcode.QRCode(border=2, box_size=6)
+                qr.add_data(url)
+                qr.make(fit=True)
+                try:
+                    from qrcode.image.pil import PilImage
+
+                    img = qr.make_image(fill_color="black", back_color="white", image_factory=PilImage)
+                except Exception:
+                    img = qr.make_image(fill_color="black", back_color="white")
+                img = img.convert("RGB").resize((230, 230))
+                photo = ctk.CTkImage(light_image=img, dark_image=img, size=(230, 230))
+            except Exception as e:  # noqa: BLE001
+                self.after(0, lambda: self.acc_hint_label.configure(
+                    text=f"Не удалось нарисовать QR ({e}). Ссылка для входа: {url}", text_color=BAD))
+                return
+
+            def show():
+                self._acc_qr_photo = photo
+                self.acc_qr_label.configure(image=photo, text="")
+                if not self.acc_qr_label.winfo_manager():
+                    self.acc_qr_label.pack(padx=22, pady=6)
+                self.acc_hint_label.configure(
+                    text="📷 Открой Telegram на телефоне → Настройки → Устройства → «Подключить устройство» → наведи камеру на QR",
+                    text_color=MUTED)
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _render_acc_pending(self, st: dict):
+        status = st.get("status")
+        key = f"{self._acc_login_id}:{status}"
+        if key == self._acc_rendered_key:
+            return
+        self._acc_rendered_key = key
+        self._acc_clear_pending()
+        self._acc_rendered_key = key
+        fr = self.acc_pending_frame
+        if status == "code_required":
+            ctk.CTkLabel(fr, text=f"✉️ Код отправлен на {st.get('phone')}. Введи его:", font=("Segoe UI", 13), text_color=TEXT).pack(anchor="w", pady=(6, 2))
+            row = ctk.CTkFrame(fr, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            self._acc_code_entry = ctk.CTkEntry(row, placeholder_text="Код из Telegram", height=40, corner_radius=9)
+            enable_paste(self._acc_code_entry)
+            self._acc_code_entry.pack(side="left", fill="x", expand=True)
+            b = ctk.CTkButton(row, text="Войти по коду", height=40, corner_radius=9, command=self._acc_submit_code)
+            style_button(b, primary=True)
+            b.pack(side="left", padx=8)
+        elif status == "password_required":
+            ctk.CTkLabel(fr, text="🔐 У аккаунта включена двухфакторка — введи пароль:", font=("Segoe UI", 13), text_color=TEXT).pack(anchor="w", pady=(6, 2))
+            row = ctk.CTkFrame(fr, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            self._acc_pw_entry = ctk.CTkEntry(row, placeholder_text="Пароль двухфакторки", show="•", height=40, corner_radius=9)
+            enable_paste(self._acc_pw_entry)
+            self._acc_pw_entry.pack(side="left", fill="x", expand=True)
+            b = ctk.CTkButton(row, text="Подтвердить пароль", height=40, corner_radius=9, command=self._acc_submit_password)
+            style_button(b, primary=True)
+            b.pack(side="left", padx=8)
+
+    def _acc_on_status(self, st: dict, token: int):
+        try:
+            if token != self._acc_poll_token:
+                return
+            status = st.get("status")
+            if st.get("url") and st["url"] != self._acc_last_url:
+                self._acc_last_url = st["url"]
+                self._render_qr(st["url"])
+            if st.get("error") and status not in ("waiting_qr", "code_required", "password_required"):
+                self.acc_hint_label.configure(text=f"❌ {st['error']}", text_color=BAD)
+            elif st.get("error"):
+                self.acc_hint_label.configure(text=f"⚠️ {st['error']}", text_color=BAD)
+            if status == "done":
+                self._acc_poll_token += 1
+                self._acc_clear_pending()
+                if self.acc_qr_label.winfo_manager():
+                    self.acc_qr_label.pack_forget()
+                self.acc_hint_label.configure(text="", text_color=MUTED)
+                self.toast(f"✅ Аккаунт {st.get('result_phone') or ''} добавлен", OK)
+                self._acc_refresh_accounts()
+            elif status in ("error", "expired"):
+                self._acc_poll_token += 1
+                self._render_acc_pending(st)
+            else:
+                self._render_acc_pending(st)
+        except Exception:
+            pass
+
+    def _acc_poll(self, login_id: str, token: int):
+        while token == getattr(self, "_acc_poll_token", None):
+            time.sleep(2.5)
+            st = self.api.login_status(login_id)
+            self.after(0, lambda st=st: self._acc_on_status(st, token))
+            if st.get("status") in ("done", "error", "expired"):
+                return
+
+    def _acc_begin_poll(self, login_id: str, token: int):
+        threading.Thread(target=self._acc_poll, args=(login_id, token), daemon=True).start()
+
+    def _acc_start_qr(self):
+        self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1
+        token = self._acc_poll_token
+        self._acc_last_url = None
+        self._acc_clear_pending()
+        if self.acc_qr_label.winfo_manager():
+            self.acc_qr_label.pack_forget()
+        self.acc_hint_label.configure(text="Получаю QR-код…", text_color=MUTED)
+
+        def work():
+            res = self.api.qr_start()
+            def done():
+                if res.get("ok"):
+                    self._acc_login_id = res.get("id")
+                    self._acc_on_status(res, token)
+                    self._acc_begin_poll(self._acc_login_id, token)
+                else:
+                    self.acc_hint_label.configure(text=f"❌ {res.get('error', 'Не удалось начать QR-вход')}", text_color=BAD)
+            self.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _acc_start_phone(self):
+        phone = self.e_acc_phone.get().strip()
+        if not phone:
+            self.toast("Введи номер телефона", BAD)
+            return
+        self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1
+        token = self._acc_poll_token
+        self._acc_clear_pending()
+
+        def work():
+            res = self.api.phone_start(phone)
+            def done():
+                if res.get("ok"):
+                    self._acc_login_id = res.get("id")
+                    self._acc_on_status(res, token)
+                    self._acc_begin_poll(self._acc_login_id, token)
+                else:
+                    self.toast(f"❌ {res.get('error', 'Ошибка отправки кода')}", BAD)
+            self.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _acc_submit_code(self):
+        entry = getattr(self, "_acc_code_entry", None)
+        if entry is None or not self._acc_login_id:
+            return
+        code = entry.get().strip()
+        token = self._acc_poll_token
+        threading.Thread(target=lambda: self.after(
+            0, lambda: self._acc_on_status(self.api.login_code(self._acc_login_id, code), token)), daemon=True).start()
+
+    def _acc_submit_password(self):
+        entry = getattr(self, "_acc_pw_entry", None)
+        if entry is None or not self._acc_login_id:
+            return
+        password = entry.get()
+        token = self._acc_poll_token
+        threading.Thread(target=lambda: self.after(
+            0, lambda: self._acc_on_status(self.api.login_password(self._acc_login_id, password), token)), daemon=True).start()
 
     def tab_prompt(self):
         f = self.content

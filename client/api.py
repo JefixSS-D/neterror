@@ -115,6 +115,31 @@ class ClientAPI:
     def bot_auto_replace(self, enabled: bool) -> dict:
         return self._req("POST", "/api/bot/auto-replace", json={"enabled": enabled})
 
+    # --- Telegram accounts (QR / phone login) ---
+    def accounts(self) -> dict:
+        return self._req("GET", "/api/accounts")
+
+    def qr_start(self) -> dict:
+        return self._req("POST", "/api/accounts/qr/start", json={})
+
+    def login_status(self, login_id: str) -> dict:
+        return self._req("GET", "/api/accounts/login/status", params={"id": login_id})
+
+    def login_password(self, login_id: str, password: str) -> dict:
+        return self._req("POST", "/api/accounts/login/password", json={"id": login_id, "password": password})
+
+    def phone_start(self, phone: str) -> dict:
+        return self._req("POST", "/api/accounts/phone/start", json={"phone": phone})
+
+    def login_code(self, login_id: str, code: str) -> dict:
+        return self._req("POST", "/api/accounts/login/code", json={"id": login_id, "code": code})
+
+    def delete_account(self, account_id: int) -> dict:
+        return self._req("POST", f"/api/accounts/{account_id}/delete", json={})
+
+    def check_account_spam(self, account_id: int) -> dict:
+        return self._req("POST", f"/api/accounts/{account_id}/check-spam", json={})
+
     def check_update(self) -> dict:
         return self._req("POST", "/api/check-update")
 

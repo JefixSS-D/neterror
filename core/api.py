@@ -62,6 +62,7 @@ async def auth_guard(request: Request, call_next):
         feature = {
             "ai": "ai_chat", "users": "users_manage", "settings": "settings",
             "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
+            "accounts": "accounts",
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
@@ -306,6 +307,108 @@ async def api_bot_restart(request: Request):
         from core.bot_manager import restart_bot
         restart_bot(token)
     return {"ok": True, "reply": "✅ Telegram-бот перезапущен"}
+
+
+@app.get("/api/accounts")
+async def api_accounts_list(request: Request):
+    import aiosqlite
+
+    from config import DB_PATH
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM accounts ORDER BY id DESC")
+        rows = await cur.fetchall()
+    return {"ok": True, "accounts": [dict(r) for r in rows]}
+
+
+@app.post("/api/accounts/qr/start")
+async def api_accounts_qr_start(request: Request):
+    from core import tg_accounts
+
+    try:
+        return {"ok": True, **await tg_accounts.start_qr()}
+    except Exception as e:  # noqa: BLE001 - shown in the GUI
+        return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=400)
+
+
+@app.get("/api/accounts/login/status")
+async def api_accounts_login_status(request: Request):
+    from core import tg_accounts
+
+    try:
+        return {"ok": True, **await tg_accounts.get_status(request.query_params.get("id", ""))}
+    except KeyError as e:
+        return JSONResponse({"ok": False, "error": str(e), "status": "error"}, status_code=404)
+
+
+@app.post("/api/accounts/login/password")
+async def api_accounts_login_password(request: Request):
+    from core import tg_accounts
+
+    data = await request.json()
+    try:
+        return {"ok": True, **await tg_accounts.submit_password(str(data.get("id", "")), str(data.get("password", "")))}
+    except KeyError as e:
+        return JSONResponse({"ok": False, "error": str(e), "status": "error"}, status_code=404)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)[:300], "status": "error"}, status_code=400)
+
+
+@app.post("/api/accounts/phone/start")
+async def api_accounts_phone_start(request: Request):
+    from core import tg_accounts
+
+    data = await request.json()
+    try:
+        return {"ok": True, **await tg_accounts.start_phone(str(data.get("phone", "")))}
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=400)
+
+
+@app.post("/api/accounts/login/code")
+async def api_accounts_login_code(request: Request):
+    from core import tg_accounts
+
+    data = await request.json()
+    try:
+        return {"ok": True, **await tg_accounts.submit_code(str(data.get("id", "")), str(data.get("code", "")))}
+    except KeyError as e:
+        return JSONResponse({"ok": False, "error": str(e), "status": "error"}, status_code=404)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)[:300], "status": "error"}, status_code=400)
+
+
+@app.post("/api/accounts/{account_id}/delete")
+async def api_accounts_delete(request: Request, account_id: int):
+    import aiosqlite
+
+    from config import DB_PATH
+
+    session_file = None
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT session_file FROM accounts WHERE id=?", (account_id,))
+        row = await cur.fetchone()
+        if row:
+            session_file = row[0]
+        await db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+        await db.commit()
+    if session_file:
+        for candidate in (Path(session_file), Path(str(session_file) + ".session")):
+            try:
+                if candidate.is_file():
+                    candidate.unlink()
+            except Exception:
+                pass
+    return {"ok": True, "reply": "Аккаунт удалён"}
+
+
+@app.post("/api/accounts/{account_id}/check-spam")
+async def api_accounts_check_spam(request: Request, account_id: int):
+    import spam_check
+
+    asyncio.create_task(spam_check.check_spam(account_id))
+    return {"ok": True, "reply": "Проверка спама запущена"}
 
 
 @app.get("/panel/users", response_class=HTMLResponse)

@@ -12,7 +12,7 @@ import io
 import os
 import time
 
-from core.paths import resource_path
+from core.paths import SESSIONS_DIR, resource_path
 
 app = FastAPI()
 app.mount("/static", StaticFiles(directory=str(resource_path("static"))), name="static")
@@ -58,9 +58,9 @@ async def login_start(request: Request, phone: str = Form(...)):
     api_hash = cfg["api_hash"]
 
     safe_name = phone.replace("+", "").replace(" ", "").replace("-", "")
-    session_file = f"sessions/acc_{safe_name}"
+    session_file = os.path.join(SESSIONS_DIR, f"acc_{safe_name}")
 
-    os.makedirs("sessions", exist_ok=True)
+    os.makedirs(SESSIONS_DIR, exist_ok=True)
 
     client = TelegramClient(session_file, api_id, api_hash)
     await client.connect()
