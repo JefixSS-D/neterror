@@ -30,16 +30,27 @@ def main() -> int:
     from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 
     pkg = CArchiveReader(exe)
-    entry_names = [e[0] for e in pkg.toc]
-    pyz_entry = next((e for e in pkg.toc if e[0].endswith(".pyz")), None)
-    if pyz_entry is None:
-        print(f"FAIL: no PYZ archive inside {exe}")
+    # CArchiveReader.toc is a dict: name -> (offset, length, uncompressed, compressed, typecode)
+    entry_names = list(pkg.toc.keys())
+    pyz_name = next(
+        (n for n, entry in pkg.toc.items() if entry[-1] == "z" or n.endswith(".pyz")),
+        None,
+    )
+    if pyz_name is None:
+        print(f"FAIL: no PYZ archive inside {exe}; entries={entry_names[:10]}")
         return 1
-    pyz = ZlibArchiveReader(exe, start_offset=pyz_entry[1])
+
+    try:
+        pyz = pkg.open_embedded_archive(pyz_name)
+    except Exception:
+        entry_offset = pkg.toc[pyz_name][0]
+        start = getattr(pkg, "_start_offset", 0)
+        pyz = ZlibArchiveReader(exe, start_offset=start + entry_offset)
     modules = set(pyz.toc.keys())
 
     missing = [m for m in REQUIRED if m not in modules]
     print("entry scripts:", [n for n in entry_names if "main" in n or "desktop" in n])
+    print(f"PYZ modules bundled: {len(modules)}")
     print("checking modules:", ", ".join(REQUIRED))
     if missing:
         print(f"FAIL: missing bundled modules: {missing}")
