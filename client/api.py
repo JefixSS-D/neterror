@@ -75,7 +75,17 @@ class ClientAPI:
             r = self.http.request(method, self.server + path, headers=self._headers(), **kw)
             if r.status_code == 401:
                 self.token = ""
-            return r.json() if "application/json" in r.headers.get("content-type", "") else {"ok": False, "error": r.text[:200]}
+            if "application/json" in r.headers.get("content-type", ""):
+                try:
+                    return r.json()
+                except Exception:
+                    pass
+            text = (r.text or "").strip()
+            if r.status_code >= 500:
+                if text == "Internal Server Error" or not text:
+                    text = "Внутренняя ошибка сервера (500). Трейс — в server.log в AppData."
+                return {"ok": False, "error": f"Ошибка сервера ({r.status_code}): {text[:180]}"}
+            return {"ok": False, "error": text[:200] or f"HTTP {r.status_code}"}
         except Exception as e:
             return {"ok": False, "error": f"Нет связи с сервером: {str(e)[:120]}"}
 

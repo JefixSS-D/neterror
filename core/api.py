@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import os
 import zipfile
 from pathlib import Path
@@ -52,11 +53,28 @@ def _client_ip(request: Request) -> str:
     return ""
 
 
+async def _call_next_safe(request: Request, call_next):
+    """Run the endpoint; NEVER leak Starlette's bare 'Internal Server Error'.
+    Any unhandled exception becomes a JSON error the GUI can show, with the
+    full traceback in server.log for diagnosis."""
+    path = request.url.path
+    try:
+        return await call_next(request)
+    except Exception as e:  # noqa: BLE001 - last-resort guard, must not raise
+        logging.getLogger("net_error_bot").exception("Unhandled error on %s %s", request.method, path)
+        if path.startswith("/api/"):
+            return JSONResponse(
+                {"ok": False, "error": f"Внутренняя ошибка сервера: {type(e).__name__}: {e}"[:300]},
+                status_code=500,
+            )
+        return Response("Internal Server Error", status_code=500)
+
+
 @app.middleware("http")
 async def auth_guard(request: Request, call_next):
     path = request.url.path
     if path in OPEN_PATHS or any(path.startswith(p + "/") for p in OPEN_PATHS if p != "/login"):
-        return await call_next(request)
+        return await _call_next_safe(request, call_next)
 
     token = _token_from_request(request)
     hwid = _hwid_from_request(request)
@@ -78,7 +96,7 @@ async def auth_guard(request: Request, call_next):
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
-    return await call_next(request)
+    return await _call_next_safe(request, call_next)
 
 
 @app.on_event("startup")

@@ -61,14 +61,15 @@ jobs:
         if: steps.verify.outcome == 'success' && steps.build_console.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.9
-          name: net_error_bot v1.0.9
+          tag_name: v1.0.10
+          name: net_error_bot v1.0.10
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.9 — всё в одном .exe (без VPS и без домена)
+            net_error_bot v1.0.10 — всё в одном .exe (без VPS и без домена)
+            ИСПРАВЛЕНО: «Internal Server Error» при создании бота через BotFather (битый api_id, неавторизованная сессия и await на синхронной функции) — теперь понятная ошибка по-русски, а трейсы падают в server.log.
             НОВОЕ: запоминание входа — пароль вводится один раз; с того же IP exe входит сам без пароля, с другого IP пароль спрашивается снова.
             НОВОЕ: обновление теперь заменяет exe на месте и перезапускается само (GitHub сам не открывается, когда обновления нет).
             Вкладки в exe: 📱 TG-аккаунты (QR + телефон), 🔥 Прогрев, 📣 Рассылка, 🔎 Парсинг и чаты, 👑 Юзеры и права, 🤖 TG-бот, 📝 Промпт ИИ, ⚙️ Cloudflare / TG.

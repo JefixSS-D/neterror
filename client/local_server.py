@@ -100,6 +100,7 @@ def start_local_server(port: int = 8765, progress=None) -> str:
             "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
             "uvicorn.access": {"handlers": ["default"], "level": "INFO", "propagate": False},
             "uvicorn.error": {"level": "INFO"},
+            "net_error_bot": {"handlers": ["default"], "level": "INFO", "propagate": False},
         },
     }
     config = uvicorn.Config(
