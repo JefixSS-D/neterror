@@ -1,4 +1,5 @@
 import asyncio
+import os
 import random
 import time
 from openai import OpenAI
@@ -54,7 +55,7 @@ PROXY_ENDPOINTS = [
     {
         "name": "Kyma",
         "url": "https://kymaapi.com/v1",
-        "key": "kyma-4324005c19d95fec9a4b238cd1d4d06b4eb7a4ffd8eb44fb",
+        "key": os.environ.get("KYMA_API_KEY", ""),
         "model": "qwen-3.6-plus",
     },
 ]
