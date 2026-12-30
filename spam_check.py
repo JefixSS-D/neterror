@@ -1,116 +1,223 @@
+"""Real spam-limit check through @SpamBot — answers in seconds.
+
+Flow: connect with the account's saved session (connect() +
+is_user_authorized() — NEVER client.start(), which blocks on an
+interactive prompt on a server), send /start to @SpamBot and read the
+bot's reply through a conversation (so we never parse our own outgoing
+"/start" like the old sleep(4)+get_messages version did). If the first
+reply is just a menu, click the 'Is my account limited?' inline button
+when present and poll the dialog for the verdict message.
+
+Returns {"ok": bool, "status": ..., "reply"/"error": ...} and writes the
+result into accounts.spam_status. Never raises.
+"""
 import asyncio
 import re
-from datetime import datetime, timedelta
-from telethon import TelegramClient, events
+
+from telethon import TelegramClient
+
 import database as db
+from core.paths import resolve_session_path
 
 SPAMBOT = "SpamBot"
 
+# Order matters: "нет ограничений" contains the substring "ограничен",
+# so CLEAN must be checked before LIMITED.
+_CLEAN = (
+    "no limits", "good news", "free as a bird", "not limited", "no restrictions",
+    "нет ограничений", "не ограничен", "ограничений нет", "свободен от ограничений",
+)
+_BANNED = (
+    "permanently banned", "permanent ban", "permanently limited", "permanent",
+    "навсегда заблокирован", "заблокирован навсегда", "постоянная блокировка",
+    "постоянный блок", "навсегда ограничен",
+)
+_LIMITED = (
+    "temporarily limited", "currently limited", "you are limited", "you're limited",
+    "limited until", "restricted until", "currently restricted", "is restricted",
+    "ограничен", "ограничения действуют", "к сожалению", "unfortunately",
+)
+
+_MONTHS = {
+    "янв": 1, "фев": 2, "мар": 3, "апр": 4, "мая": 5, "май": 5, "июн": 6,
+    "июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _extract_until(text: str):
+    """Best-effort 'limited until' date -> 'YYYY-MM-DD' or None."""
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if m:
+        return m.group(0)
+    m = re.search(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", text)
+    if m:
+        d, mo, y = (int(x) for x in m.groups())
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    m = re.search(r"(\d{1,2})\s+([A-Za-zА-Яа-я]{3,9})\s+(\d{4})", text)
+    if m:
+        day, mon_str, year = m.groups()
+        month = _MONTHS.get(mon_str.lower()[:3])
+        if month:
+            return f"{int(year):04d}-{month:02d}-{int(day):02d}"
+    return None
+
+
+def parse_spam_reply(text: str):
+    """-> (status, block_until) with status clean|limited|banned|unknown."""
+    t = (text or "").lower()
+    if any(k in t for k in _CLEAN):
+        return "clean", None
+    if any(k in t for k in _BANNED):
+        return "banned", None
+    if any(k in t for k in _LIMITED):
+        return "limited", _extract_until(text or "")
+    return "unknown", None
+
+
+def _flatten_buttons(resp):
+    flat = []
+    for b in getattr(resp, "buttons", None) or []:
+        if isinstance(b, (list, tuple)):
+            flat.extend(b)
+        else:
+            flat.append(b)
+    return flat
+
+
+def _find_limit_button_index(resp):
+    """Flat index of the 'Is my account limited?' inline button, if any."""
+    for i, b in enumerate(_flatten_buttons(resp)):
+        txt = (getattr(b, "text", "") or "").lower()
+        if "limit" in txt or "огранич" in txt:
+            return i
+    return None
+
+
+async def _wait_for_verdict(client, after_id: int, timeout: float = 20.0):
+    """Poll the @SpamBot dialog for a NEW bot message with a clear verdict."""
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    best = ""
+    while loop.time() < deadline:
+        try:
+            msgs = await client.get_messages(SPAMBOT, limit=5)
+        except Exception:
+            msgs = []
+        for m in msgs or []:
+            if int(getattr(m, "id", 0) or 0) <= after_id or getattr(m, "out", False):
+                continue
+            text = m.text or ""
+            status, until = parse_spam_reply(text)
+            if status != "unknown":
+                return status, until, text
+            if text:
+                best = text
+        await asyncio.sleep(1.5)
+    return "unknown", None, best
+
 
 async def check_spam(account_id):
-    """Проверяет аккаунт на спам-блок через @SpamBot"""
-    async with db.aiosqlite.connect(db.DB_PATH) as conn:
-        cur = await conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,))
-        acc = await cur.fetchone()
-
-    if not acc:
-        print(f"[spam] аккаунт {account_id} не найден")
-        return
-
-    cfg = await db.get_all_settings()
-    api_id = int(cfg["api_id"])
-    api_hash = cfg["api_hash"]
-
-    session_path = acc[2]
-    if not session_path.startswith("sessions/"):
-        session_path = f"sessions/{session_path}"
-
-    client = TelegramClient(session_path, api_id, api_hash)
-    await client.start()
-
+    """Check one account via @SpamBot. Returns a result dict; never raises."""
+    client = None
     try:
-        # Отправляем /start боту
-        await client.send_message(SPAMBOT, "/start")
-        await asyncio.sleep(4)
+        async with db.aiosqlite.connect(db.DB_PATH) as conn:
+            conn.row_factory = db.aiosqlite.Row
+            cur = await conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,))
+            acc = await cur.fetchone()
+        if not acc:
+            return {"ok": False, "error": f"Аккаунт #{account_id} не найден"}
 
-        # Читаем последнее сообщение от бота
-        messages = await client.get_messages(SPAMBOT, limit=1)
-        if not messages:
-            print(f"[spam] @SpamBot не ответил на аккаунте {account_id}")
-            await db.set_spam_status(account_id, "unknown")
-            return
+        from core.tg_accounts import _cfg
 
-        reply = messages[0].text or ""
-        print(f"[spam] аккаунт {account_id}: {reply[:200]}")
+        try:
+            api_id, api_hash = await _cfg()
+        except Exception as e:  # api_id/api_hash missing or placeholder
+            return {"ok": False, "error": str(e)[:300]}
 
-        reply_lower = reply.lower()
+        session_path = resolve_session_path(acc["session_file"])
+        client = TelegramClient(session_path, api_id, api_hash)
+        await asyncio.wait_for(client.connect(), timeout=30)
+        if not await client.is_user_authorized():
+            await db.set_spam_status(account_id, "error")
+            return {"ok": False, "status": "error",
+                    "error": "Сессия аккаунта не авторизована (Telegram мог отозвать вход). "
+                             "Зайди заново по QR во вкладке «📱 TG-аккаунты»."}
 
-        # ===== ЧИСТ =====
-        if ("свободен" in reply_lower or "нет ограничений" in reply_lower or
-            "good news" in reply_lower or "no limits" in reply_lower or
-            "no restrictions" in reply_lower or "free" in reply_lower):
+        text = ""
+        status, until = "unknown", None
+        async with client.conversation(SPAMBOT, timeout=25) as conv:
+            sent = await conv.send_message("/start")
+            after_id = int(getattr(sent, "id", 0) or 0)
+            try:
+                resp = await conv.get_response()
+            except asyncio.TimeoutError:
+                resp = None
+            if resp is not None:
+                after_id = max(after_id, int(getattr(resp, "id", 0) or 0))
+                text = resp.text or ""
+                status, until = parse_spam_reply(text)
+            if status == "unknown":
+                clicked = False
+                if resp is not None:
+                    idx = _find_limit_button_index(resp)
+                    if idx is not None:
+                        try:
+                            await resp.click(idx)
+                            clicked = True
+                        except Exception:
+                            clicked = False
+                if not clicked:
+                    await conv.send_message("Is my account limited?")
+                status, until, verdict_text = await _wait_for_verdict(client, after_id, timeout=20)
+                if verdict_text:
+                    text = verdict_text
+
+        if status == "clean":
             await db.set_spam_status(account_id, "clean")
-            print(f"[spam] аккаунт {account_id}: ЧИСТ ✅")
-
-        # ===== ВРЕМЕННЫЙ БЛОК =====
-        elif ("временно ограничен" in reply_lower or
-              "temporarily limited" in reply_lower or
-              "к сожалению" in reply_lower or
-              "ограничен" in reply_lower):
-
-            match = re.search(r'(\d{1,2})\s+(\w+)\s+(\d{4})', reply)
-            if match:
-                day, month_str, year = match.groups()
-                months_ru = {
-                    "янв": 1, "фев": 2, "мар": 3, "апр": 4,
-                    "ма": 5, "мая": 5, "июн": 6, "июл": 7,
-                    "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
-                }
-                months_en = {
-                    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-                    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-                }
-                month_key = month_str.lower()[:3]
-                month = months_ru.get(month_key) or months_en.get(month_key) or 1
-                block_until = f"{year}-{month:02d}-{int(day):02d}"
-                await db.set_spam_status(account_id, "limited", block_until)
-                print(f"[spam] аккаунт {account_id}: БЛОК до {block_until}")
-            else:
-                await db.set_spam_status(account_id, "limited")
-                print(f"[spam] аккаунт {account_id}: БЛОК (дата не распознана)")
-
-        # ===== ПОСТОЯННЫЙ БЛОК =====
-        elif ("permanent" in reply_lower or
-              "навсегда" in reply_lower or
-              "permanently" in reply_lower or
-              "заблокирован" in reply_lower):
+            reply = "✅ Спамблока нет — аккаунт чистый (@SpamBot)"
+        elif status == "limited":
+            await db.set_spam_status(account_id, "limited", until)
+            reply = f"⛔ Аккаунт ограничен до {until}" if until else "⛔ Аккаунт ограничен (спамблок)"
+        elif status == "banned":
             await db.set_spam_status(account_id, "banned")
-            print(f"[spam] аккаунт {account_id}: ПОСТОЯННЫЙ БЛОК ⛔")
-
+            reply = "⛔ Постоянная блокировка аккаунта"
         else:
             await db.set_spam_status(account_id, "unknown")
-            print(f"[spam] аккаунт {account_id}: статус неизвестен")
+            reply = "❓ @SpamBot ответил, но вердикт не распознан: " + (text or "")[:200]
+        return {"ok": True, "status": status, "reply": reply, "bot_text": (text or "")[:500]}
 
-    except Exception as e:
-        print(f"[spam] ошибка аккаунта {account_id}: {e}")
-        await db.set_spam_status(account_id, "error")
-
-    finally:
+    except asyncio.TimeoutError:
         try:
-            await client.disconnect()
-        except:
+            await db.set_spam_status(account_id, "error")
+        except Exception:
             pass
+        return {"ok": False, "status": "error",
+                "error": "@SpamBot не ответил вовремя — проверь интернет и попробуй ещё раз"}
+    except Exception as e:  # includes FloodWaitError with seconds in message
+        try:
+            await db.set_spam_status(account_id, "error")
+        except Exception:
+            pass
+        return {"ok": False, "status": "error", "error": f"Ошибка проверки спама: {e}"[:300]}
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
 
 async def check_all_spam():
-    """Проверяет все активные аккаунты"""
+    """Check every active account sequentially; returns list of result dicts."""
+    results = []
     async with db.aiosqlite.connect(db.DB_PATH) as conn:
         cur = await conn.execute("SELECT id FROM accounts WHERE status='active'")
         accounts = await cur.fetchall()
-
     for (acc_id,) in accounts:
-        try:
-            await check_spam(acc_id)
-        except Exception as e:
-            print(f"[spam] аккаунт {acc_id}: {e}")
-        await asyncio.sleep(10)
+        res = await check_spam(acc_id)
+        results.append(res)
+        print(f"[spam] аккаунт {acc_id}: {res.get('reply') or res.get('error')}")
+        await asyncio.sleep(3)
+    return results

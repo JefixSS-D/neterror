@@ -1,6 +1,7 @@
 import asyncio
 from telethon import TelegramClient, functions
 import database as db
+from core.paths import resolve_session_path
 
 async def get_cfg():
     return await db.get_all_settings()
@@ -55,9 +56,7 @@ async def parse_all():
         print("[parser] нет активных аккаунтов в БД")
         return
 
-    session_path = acc[2]
-    if not session_path.startswith("sessions/"):
-        session_path = f"sessions/{session_path}"
+    session_path = resolve_session_path(acc[2])
 
     print(f"[parser] использую сессию: {session_path}")
     client = TelegramClient(session_path, api_id, api_hash)

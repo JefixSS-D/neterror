@@ -25,6 +25,7 @@ from telethon.tl.types import (
 )
 from telethon.errors import UserNotParticipantError, FloodWaitError, ChatWriteForbiddenError
 import database as db
+from core.paths import resolve_session_path
 
 # ===== СПИСКИ ДЛЯ ПРОГРЕВА =====
 
@@ -373,9 +374,7 @@ async def warmup_account(account_id):
     api_id = int(cfg["api_id"])
     api_hash = cfg["api_hash"]
 
-    session_path = acc_row[2]
-    if not session_path.startswith("sessions/"):
-        session_path = f"sessions/{session_path}"
+    session_path = resolve_session_path(acc_row[2])
 
     # ===== ПРОВЕРКА КД =====
     warm = await db.get_warmup(account_id)

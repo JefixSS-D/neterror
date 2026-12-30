@@ -6,6 +6,7 @@ import time
 from openai import OpenAI
 from telethon import TelegramClient, functions
 import database as db
+from core.paths import resolve_session_path
 
 # ===== КЛЮЧИ ДЛЯ АВТОПОИСКА =====
 AUTO_SEARCH_QUERIES = [
@@ -160,9 +161,7 @@ async def auto_search_and_rate():
         log("Нет активных аккаунтов")
         return
 
-    session_path = acc[2]
-    if not session_path.startswith("sessions/"):
-        session_path = f"sessions/{session_path}"
+    session_path = resolve_session_path(acc[2])
 
     client = TelegramClient(session_path, api_id, api_hash)
     await client.start()

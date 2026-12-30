@@ -61,14 +61,15 @@ jobs:
         if: steps.verify.outcome == 'success' && steps.build_console.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.11
-          name: net_error_bot v1.0.11
+          tag_name: v1.0.12
+          name: net_error_bot v1.0.12
           make_latest: true
           files: |
             dist/net_error_bot.exe
             dist/net_error_bot_console.exe
           body: |
-            net_error_bot v1.0.11 — всё в одном .exe (без VPS и без домена)
+            net_error_bot v1.0.12 — всё в одном .exe (без VPS и без домена)
+            ИСПРАВЛЕНО: проверка спамблока не срабатывала вообще (битый путь сессии + чтение собственного /start). Теперь exe сам пишет @SpamBot, жмёт кнопку проверки при необходимости и показывает вердикт за секунды. Тот же фикс пути сессии в рассылке/прогреве/парсинге.
             ИСПРАВЛЕНО: «Failed to load Python DLL» при автообновлении — новый апдейтер убивает старый процесс, копирует exe рядом с проверкой размера, атомарно заменяет и запускает из чистой папки.
             ИСПРАВЛЕНО: «Internal Server Error» при создании бота через BotFather (битый api_id, неавторизованная сессия и await на синхронной функции) — теперь понятная ошибка по-русски, а трейсы падают в server.log.
             НОВОЕ: запоминание входа — пароль вводится один раз; с того же IP exe входит сам без пароля, с другого IP пароль спрашивается снова.

@@ -2,6 +2,7 @@ import asyncio
 import random
 from telethon import TelegramClient
 import database as db
+from core.paths import resolve_session_path
 
 DAY_LIMITS = {
     1: 3, 2: 5, 3: 8, 4: 12, 5: 18, 6: 25, 7: 30,
@@ -68,9 +69,7 @@ async def send_campaign(campaign_id):
                 await asyncio.sleep(60)
                 continue
 
-        session_path = acc[2]
-        if not session_path.startswith("sessions/"):
-            session_path = f"sessions/{session_path}"
+        session_path = resolve_session_path(acc[2])
 
         if not client or current_acc != acc[0]:
             if client:

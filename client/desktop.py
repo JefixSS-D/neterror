@@ -517,7 +517,7 @@ class App(ctk.CTk):
         row.pack(fill="x", padx=24)
         actions = [
             ("🔄 Синхронизировать данные", lambda: self.run_bg(lambda: self.api.download_server_data(), "Синхронизация завершена")),
-            ("🛡 Проверить спам-блок", lambda: self.run_bg(lambda: self.api.run_action("check_spam"), "Проверка запущена")),
+            ("🛡 Проверить спам-блок (все)", lambda: self.run_bg(lambda: self.api.run_action("check_spam"), "🛡 Проверяю все аккаунты через @SpamBot… статус — во вкладке TG-аккаунты")),
             ("🔎 ИИ-поиск чатов", lambda: self.run_bg(lambda: self.api.run_action("find_chats"), "ИИ-поиск запущен")),
             ("⬆️ Проверить обновление", lambda: self.show_tab("update")),
         ]
@@ -842,8 +842,19 @@ class App(ctk.CTk):
         self.toast("Аккаунт удалён", OK)
 
     def _acc_spam(self, account_id: int):
-        threading.Thread(target=lambda: self.api.check_account_spam(account_id), daemon=True).start()
-        self.toast("🛡 Проверка спама запущена — обнови список через минуту", ACCENT)
+        self.toast("🛡 Пишу боту @SpamBot от имени аккаунта… ответ обычно за ~5 секунд", ACCENT)
+
+        def work():
+            res = self.api.check_account_spam(account_id)
+            if res.get("ok"):
+                st = res.get("status")
+                color = OK if st == "clean" else (BAD if st in ("limited", "banned") else ACCENT)
+                msg = res.get("reply") or "Проверка завершена"
+            else:
+                msg = res.get("error") or "Ошибка проверки спама"
+                color = BAD
+            self.after(0, lambda: (self.toast(msg, color), self._acc_refresh_accounts()))
+        threading.Thread(target=work, daemon=True).start()
 
     def _acc_clear_pending(self):
         for w in self.acc_pending_frame.winfo_children():

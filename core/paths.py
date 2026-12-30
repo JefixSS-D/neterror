@@ -50,3 +50,18 @@ for _p in (Path(DB_PATH).parent, Path(SESSIONS_DIR), Path(MEDIA_DIR), SECRET_FIL
         _p.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
+
+
+def resolve_session_path(raw) -> str:
+    """Normalize an account session reference stored in the DB.
+
+    QR/phone logins (core.tg_accounts) store ABSOLUTE paths under
+    SESSIONS_DIR; legacy rows may store a bare name or 'sessions/<name>'.
+    Always resolve against the real SESSIONS_DIR — never blindly prepend
+    'sessions/' to an absolute path (that bug made spam-check / warmup /
+    sender open empty sessions and silently fail)."""
+    p = str(raw or "").strip()
+    if os.path.isabs(p):
+        return p
+    name = p[len("sessions/"):] if p.startswith("sessions/") else p
+    return str(Path(SESSIONS_DIR) / name)

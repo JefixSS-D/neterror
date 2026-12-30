@@ -298,7 +298,9 @@ class ClientAPI:
         return self._req("POST", f"/api/accounts/{account_id}/delete", json={})
 
     def check_account_spam(self, account_id: int) -> dict:
-        return self._req("POST", f"/api/accounts/{account_id}/check-spam", json={})
+        # Live @SpamBot dialogue on the server can take ~10-30s; the default
+        # 30s client timeout is too tight, so wait up to 2 minutes.
+        return self._req("POST", f"/api/accounts/{account_id}/check-spam", json={}, timeout=120)
 
     # --- campaigns & chats ---
     def campaigns(self) -> dict:

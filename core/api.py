@@ -454,10 +454,21 @@ async def api_accounts_delete(request: Request, account_id: int):
 
 @app.post("/api/accounts/{account_id}/check-spam")
 async def api_accounts_check_spam(request: Request, account_id: int):
+    """Live check via @SpamBot: the account messages the bot and we return
+    its verdict right away (usually a few seconds), instead of the old
+    fire-and-forget task whose failures were invisible in the GUI."""
     import spam_check
 
-    asyncio.create_task(spam_check.check_spam(account_id))
-    return {"ok": True, "reply": "Проверка спама запущена"}
+    try:
+        res = await asyncio.wait_for(spam_check.check_spam(account_id), timeout=90)
+    except asyncio.TimeoutError:
+        return JSONResponse(
+            {"ok": False, "error": "Проверка затянулась дольше 90 секунд — попробуй ещё раз"},
+            status_code=504,
+        )
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
 
 
 @app.get("/api/campaigns")
