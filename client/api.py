@@ -52,25 +52,33 @@ def _verify_downloaded(path: Path, expected_total: int = 0) -> None:
 
 
 def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
-    """Small Windows updater.
+    """Small Windows updater (hidden console, log next to the bat).
 
-    Robust sequence (the naive 'move then start' could launch a truncated
-    file, dying with 'Failed to load Python DLL' from the PyInstaller temp
-    extraction):
+    Sequence:
     1. taskkill the previous instance so the exe file unlocks;
     2. copy the new exe NEXT TO the target ('<target>.new', same folder)
        and verify the copied size matches the download byte-for-byte;
     3. rename it over the target (same-folder rename = atomic);
     4. relaunch with TEMP pointed at a fresh app-owned folder so the
        onefile extraction never races %TEMP% cleaners / AV leftovers.
-    If the in-place replace still fails (file locked), fall back to running
-    the downloaded copy directly instead of a half-replaced target.
+    If the in-place replace still fails (file locked by AV scan), fall back
+    to running the downloaded copy directly instead of a half-replaced
+    target.
+
+    IMPORTANT cmd pitfalls avoided (both bit us in v1.0.11-v1.0.14):
+    - `if cond timeout ... & goto loop` — the `&` BREAKS the conditional,
+      so the goto ran unconditionally and the retry loop was INFINITE
+      (fallback never reached; user had to kill the cmd window). Retry
+      blocks below use parenthesized `if ... ( ... goto ... )` instead.
+    - Launching the bat DETACHED made every helper exe (timeout.exe etc.)
+      flash its own console window. apply_update() now uses
+      CREATE_NO_WINDOW so the whole process tree stays invisible.
     """
     bat = new_exe.parent / "apply_update.bat"
     tmp_new = str(target_exe) + ".new"
     lines = [
         "@echo off",
-        "title net_error_bot updater",
+        'set "LOG=%~dp0update.log"',
         'if "%LOCALAPPDATA%"=="" goto notemp',
         'set "TEMP=%LOCALAPPDATA%\\net_error_bot\\pyi_temp"',
         'set "TMP=%LOCALAPPDATA%\\net_error_bot\\pyi_temp"',
@@ -80,6 +88,7 @@ def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
         f'set "SRC={new_exe}"',
         f'set "DST={target_exe}"',
         f'set "TMPNEW={tmp_new}"',
+        'echo updater start: %SRC% -> %DST% >> "%LOG%"',
         "set /A N=0",
         ":copyloop",
         "set /A N+=1",
@@ -89,20 +98,31 @@ def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
         'set "DS=0"',
         'for %%F in ("%TMPNEW%") do set "DS=%%~zF"',
         'if "%SS%"=="%DS%" if not "%SS%"=="0" goto verok',
-        "if %N% LSS 30 timeout /t 1 /nobreak >nul & goto copyloop",
+        "if %N% LSS 20 (",
+        "  timeout /t 1 /nobreak >nul",
+        "  goto copyloop",
+        ")",
+        'echo updater: copy FAILED after retries SS=%SS% DS=%DS% >> "%LOG%"',
         "goto fallback",
         ":verok",
         "set /A N=0",
         ":moveloop",
         "set /A N+=1",
         'move /y "%TMPNEW%" "%DST%" >nul 2>&1 && goto moved',
-        "if %N% LSS 60 timeout /t 1 /nobreak >nul & goto moveloop",
+        "if %N% LSS 90 (",
+        "  timeout /t 1 /nobreak >nul",
+        "  goto moveloop",
+        ")",
+        'echo updater: replace FAILED after retries >> "%LOG%"',
         "goto fallback",
         ":moved",
+        'echo updater: replaced OK >> "%LOG%"',
         "timeout /t 2 /nobreak >nul",
         'start "" "%DST%"',
         "goto done",
         ":fallback",
+        'if not exist "%SRC%" goto done',
+        'echo updater: fallback - starting downloaded copy >> "%LOG%"',
         'start "" "%SRC%"',
         ":done",
         'del "%~f0"',
@@ -355,7 +375,11 @@ class ClientAPI:
         bat = _write_update_bat(Path(downloaded).resolve(), target)
         flags = 0
         if os.name == "nt":
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+            # CREATE_NO_WINDOW: the bat AND its helper exes (timeout etc.)
+            # run without any flashing console windows. (The previous
+            # DETACHED_PROCESS flags made a cmd window blink on every
+            # retry iteration.)
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.Popen([str(bat)], cwd=str(bat.parent), creationflags=flags, close_fds=True)
 
     def check_update(self) -> dict:
