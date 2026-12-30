@@ -24,18 +24,30 @@ SPAMBOT = "SpamBot"
 # Order matters: "нет ограничений" contains the substring "ограничен",
 # so CLEAN must be checked before LIMITED.
 _CLEAN = (
-    "no limits", "good news", "free as a bird", "not limited", "no restrictions",
-    "нет ограничений", "не ограничен", "ограничений нет", "свободен от ограничений",
+    "no limits", "good news", "free as a bird", "free from", "free of",
+    "not limited", "no restrictions", "without restrictions", "without limits",
+    "нет ограничений", "не ограничен", "ограничений нет", "без ограничений",
+    "не наложено", "не имеет ограничений", "свободен",
 )
 _BANNED = (
     "permanently banned", "permanent ban", "permanently limited", "permanent",
     "навсегда заблокирован", "заблокирован навсегда", "постоянная блокировка",
     "постоянный блок", "навсегда ограничен",
 )
-_LIMITED = (
+# Strong limit phrases are checked BEFORE the clean list: a real block
+# message must not be masked by incidental "free"-like words.
+_LIMITED_STRONG = (
     "temporarily limited", "currently limited", "you are limited", "you're limited",
     "limited until", "restricted until", "currently restricted", "is restricted",
-    "ограничен", "ограничения действуют", "к сожалению", "unfortunately",
+    "временно ограничен", "ограничен до", "ограничен на срок",
+    "наложено ограничение", "наложены ограничения",
+)
+# Broad fallback, only after clean phrases had their chance (note: the
+# clean Russian verdict "свободен от каких-либо ограничений" contains the
+# substring "ограничен" — checking this first was the original bug).
+_LIMITED = (
+    "limited", "restricted", "ограничен", "ограничения действуют",
+    "к сожалению", "unfortunately",
 )
 
 _MONTHS = {
@@ -65,12 +77,18 @@ def _extract_until(text: str):
 
 
 def parse_spam_reply(text: str):
-    """-> (status, block_until) with status clean|limited|banned|unknown."""
+    """-> (status, block_until) with status clean|limited|banned|unknown.
+
+    Order: banned → strong limit phrases → clean/freedom phrases → broad
+    limit hints. (The old clean-first order with a too-narrow clean list
+    misread «свободен от каких-либо ограничений» as a block.)"""
     t = (text or "").lower()
-    if any(k in t for k in _CLEAN):
-        return "clean", None
     if any(k in t for k in _BANNED):
         return "banned", None
+    if any(k in t for k in _LIMITED_STRONG):
+        return "limited", _extract_until(text or "")
+    if any(k in t for k in _CLEAN):
+        return "clean", None
     if any(k in t for k in _LIMITED):
         return "limited", _extract_until(text or "")
     return "unknown", None
