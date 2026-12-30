@@ -93,7 +93,7 @@ async def auth_guard(request: Request, call_next):
             "ai": "ai_chat", "users": "users_manage", "settings": "settings",
             "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
             "accounts": "accounts", "campaigns": "campaigns", "chats": "parsing",
-            "warmup": "warmup", "aichat": "settings",
+            "warmup": "warmup", "aichat": "settings", "monitor": "accounts",
         }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
         if feature and not perms.get(feature):
             return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
@@ -721,6 +721,88 @@ async def api_aichat_reply(request: Request):
         return JSONResponse({"ok": False, "error": "Аккаунт не найден"}, status_code=404)
     history = data.get("history") if isinstance(data.get("history"), list) else []
     res = await ai_handoff.generate_reply(account_id, str(data.get("message") or data.get("incoming_text") or ""), history)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+# ===== Мониторинг аккаунтов/переписок (вкладка «🛰 Мониторинг» в exe) =====
+
+def _monitor_forbidden(request: Request):
+    if request.state.perms.get("accounts"):
+        return None
+    return JSONResponse({"ok": False, "error": "Мониторинг доступен по праву «Аккаунты»"}, status_code=403)
+
+
+def _int_param(request: Request, name: str) -> int:
+    try:
+        return int(request.query_params.get(name) or 0)
+    except ValueError:
+        return 0
+
+
+@app.get("/api/monitor/accounts")
+async def api_monitor_accounts(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    return await monitor.list_accounts_stats()
+
+
+@app.get("/api/monitor/conversations")
+async def api_monitor_conversations(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    return await monitor.list_conversations(_int_param(request, "account_id") or None)
+
+
+@app.get("/api/monitor/thread")
+async def api_monitor_thread(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    res = await monitor.get_thread(_int_param(request, "account_id"),
+                                   str(request.query_params.get("user_id") or ""))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/monitor/stage")
+async def api_monitor_stage(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    try:
+        account_id = int(data.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    res = await monitor.set_stage(account_id, str(data.get("user_id") or ""), str(data.get("stage") or "auto"))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.get("/api/monitor/logs")
+async def api_monitor_logs(request: Request):
+    from core import monitor
+
+    denied = _monitor_forbidden(request)
+    if denied:
+        return denied
+    res = await monitor.unified_logs(str(request.query_params.get("kind") or "all"),
+                                     _int_param(request, "account_id") or None,
+                                     _int_param(request, "limit") or 80)
     if not res.get("ok"):
         return JSONResponse(res, status_code=400)
     return res

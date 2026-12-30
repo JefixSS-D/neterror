@@ -18,6 +18,7 @@ REQUIRED = [
     "core.store",
     "core.ai_assistant",
     "core.ai_handoff",
+    "core.monitor",
     "core.security",
     "database",
 ]

@@ -35,6 +35,23 @@ MUTED = "#8b9bb8"
 OK = "#4ade80"
 BAD = "#f87171"
 
+# Мониторинг: воронка переписки + виды логов (SEO-совместимо с core/monitor.py)
+STAGE_FUNNEL = ["sent", "replied", "interested", "transitioned", "converted"]
+STAGE_META = {
+    "sent": ("📨 Отправлено", "#38bdf8"),
+    "replied": ("💬 Ответил", "#a78bfa"),
+    "interested": ("👀 Интерес", "#facc15"),
+    "transitioned": ("➡️ Перешёл", "#fb923c"),
+    "converted": ("🎣 Заманил", "#4ade80"),
+    "refused": ("🚫 Отказ", "#f87171"),
+}
+LOG_KIND_META = {
+    "warmup": ("🔥 Прогрев", "#fb923c"),
+    "send": ("📣 Рассылка", "#38bdf8"),
+    "incoming": ("💬 Входящие", "#a78bfa"),
+}
+SPAM_DOT = {"clean": "🟢", "limited": "🟡", "banned": "🔴", "unknown": "⚪"}
+
 
 def _entry_paste(widget):
     """Paste clipboard text into a Tk entry at the cursor (replacing selection)."""
@@ -355,24 +372,32 @@ class App(ctk.CTk):
 
         items = [
             ("dashboard", "🏠  Дашборд"),
+            ("__sep1", "ОБЩЕНИЕ"),
+            ("monitor", "🛰  Мониторинг"),
             ("ai", "🤖  ИИ-ассистент"),
+            ("aichat", "💬  ИИ-переписка"),
             ("message", "✍️  ИИ-рассылка"),
-            ("users", "👑  Юзеры и права"),
-            ("bot", "🤖  TG-бот ( BotFather )"),
+            ("__sep2", "АККАУНТЫ"),
             ("accounts", "📱  TG-аккаунты"),
             ("warmup", "🔥  Прогрев"),
             ("campaigns", "📣  Рассылка"),
             ("parsing", "🔎  Парсинг и чаты"),
-            ("aichat", "💬  ИИ-переписка"),
+            ("__sep3", "СИСТЕМА"),
+            ("users", "👑  Юзеры и права"),
+            ("bot", "🤖  TG-бот ( BotFather )"),
             ("prompt", "📝  Промпт ИИ"),
             ("settings", "⚙️  Cloudflare / TG"),
             ("update", "⬆️  Обновление"),
         ]
         for key, label in items:
-            b = ctk.CTkButton(sidebar, text=label, height=44, anchor="w", corner_radius=10,
+            if key.startswith("__sep"):
+                ctk.CTkLabel(sidebar, text=label, font=("Segoe UI Bold", 10), text_color=MUTED,
+                             anchor="w").pack(fill="x", padx=18, pady=(10, 1))
+                continue
+            b = ctk.CTkButton(sidebar, text=label, height=40, anchor="w", corner_radius=10,
                               command=lambda k=key: self.show_tab(k))
             style_button(b)
-            b.pack(fill="x", padx=14, pady=4)
+            b.pack(fill="x", padx=14, pady=3)
             self.nav_buttons[key] = b
 
         ctk.CTkButton(sidebar, text="🔑  Сменить пароль", height=38, corner_radius=10,
@@ -406,6 +431,10 @@ class App(ctk.CTk):
         if (self.api.user or {}).get("must_change_password"):
             status = "⚠️ Первый вход: смени пароль кнопкой «🔑 Сменить пароль»"
         self.toast(status, ACCENT if (self.api.user or {}).get("must_change_password") else OK)
+        try:
+            self._check_update_banner()
+        except Exception:
+            pass
 
     def poll_state(self):
         # Runs the /api/state call in a THREAD: doing it on the UI thread
@@ -467,7 +496,7 @@ class App(ctk.CTk):
     def _rebuild_nav_visibility(self):
         perms = self.api.permissions
         for key, btn in self.nav_buttons.items():
-            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage", "accounts": "accounts", "warmup": "warmup", "campaigns": "campaigns", "parsing": "parsing", "aichat": "settings"}.get(key)
+            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit", "settings": "users_manage", "accounts": "accounts", "warmup": "warmup", "campaigns": "campaigns", "parsing": "parsing", "aichat": "settings", "monitor": "accounts"}.get(key)
             if need:
                 btn.configure(state="normal" if perms.get(need) else "disabled")
 
@@ -510,15 +539,49 @@ class App(ctk.CTk):
     def toast(self, text: str, color: str = OK):
         self.lbl_conn.configure(text=text[:90], text_color=color)
 
+    # Tabs are built ONCE and cached (frame hidden/shown afterwards):
+    # rebuilding every widget on each click was slow and wasteful.
+    _TAB_REFRESH = {
+        "dashboard": "_dash_refresh", "accounts": "_acc_refresh_accounts",
+        "warmup": "_warm_refresh", "campaigns": "_camp_refresh_list",
+        "parsing": "_parse_refresh", "bot": "refresh_bot_status",
+        "monitor": "_mon_refresh_all", "aichat": "_aichat_load_accounts",
+    }
+
     def show_tab(self, key: str):
         self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
         self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1  # stop warmup-log polling
         self.current_tab = key
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
-        for w in self.content.winfo_children():
-            w.destroy()
-        getattr(self, "tab_" + key)()
+        cache = getattr(self, "_tab_cache", None)
+        if cache is None:
+            cache = self._tab_cache = {}
+        for fr in cache.values():
+            try:
+                fr.grid_remove()
+            except Exception:
+                pass
+        frame = cache.get(key)
+        if frame is not None:
+            frame.grid(row=0, column=0, sticky="nsew")
+            hook_name = self._TAB_REFRESH.get(key)
+            hook = getattr(self, hook_name, None) if hook_name else None
+            if hook:
+                try:
+                    hook()
+                except Exception:
+                    pass
+            return
+        frame = ctk.CTkFrame(self.content, fg_color="transparent")
+        frame.grid(row=0, column=0, sticky="nsew")
+        orig_content = self.content
+        self.content = frame  # tab builders pack into self.content
+        try:
+            getattr(self, "tab_" + key)()
+        finally:
+            self.content = orig_content
+        cache[key] = frame
 
     # ------------------------------------------------------------------
     # TABS
@@ -528,6 +591,18 @@ class App(ctk.CTk):
         ctk.CTkLabel(f, text="Панель управления", font=("Segoe UI Bold", 24), text_color=TEXT).pack(anchor="w", padx=24, pady=(22, 6))
         ctk.CTkLabel(f, text="Всё хранится на сервере · данные подтягиваются по HWID при входе",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=24)
+
+        # Update banner: appears when a newer exe is available on GitHub.
+        self._upd_banner_visible = False
+        self._pending_upd_info: dict = {}
+        self.upd_banner = ctk.CTkFrame(f, fg_color="#2b2110", corner_radius=12, border_width=1, border_color="#a16207")
+        self.lbl_upd_banner = ctk.CTkLabel(self.upd_banner, text="", font=("Segoe UI Semibold", 13), text_color="#facc15")
+        self.lbl_upd_banner.pack(side="left", padx=16, pady=10)
+        _bb = ctk.CTkButton(self.upd_banner, text="⬆️ Обновить сейчас", height=36, corner_radius=9,
+                            command=self._banner_update)
+        style_button(_bb, primary=True)
+        _bb.pack(side="right", padx=12, pady=8)
+        self.upd_banner.pack_forget()
 
         cards = ctk.CTkFrame(f, fg_color="transparent")
         cards.pack(fill="x", padx=24, pady=18)
@@ -543,21 +618,7 @@ class App(ctk.CTk):
             lbl.pack(anchor="w", pady=(4, 0))
             self._dash_vals.append(lbl)
 
-        def _dash_load():
-            try:
-                vals = [
-                    len(self.api.accounts().get("accounts") or []),
-                    len(self.api.campaigns().get("campaigns") or []),
-                    len(self.api.chats().get("chats") or []),
-                ]
-            except Exception:
-                return
-
-            def show():
-                for lbl, val in zip(self._dash_vals, vals):
-                    lbl.configure(text=str(val))
-            self.after(0, show)
-        threading.Thread(target=_dash_load, daemon=True).start()
+        self._dash_refresh()
 
         ctk.CTkLabel(f, text="Быстрые действия", font=("Segoe UI Semibold", 16), text_color=TEXT).pack(anchor="w", padx=24, pady=(6, 10))
         row = ctk.CTkFrame(f, fg_color="transparent")
@@ -577,6 +638,62 @@ class App(ctk.CTk):
         self.lbl_log = ctk.CTkTextbox(f, height=170, corner_radius=12, fg_color=BG, text_color=MUTED, font=("Consolas", 12))
         self.lbl_log.pack(fill="both", expand=True, padx=24, pady=20)
         self.lbl_log.insert("1.0", "Готово к работе.\n")
+
+    def _dash_refresh(self):
+        if not hasattr(self, "_dash_vals"):
+            return
+
+        def work():
+            try:
+                vals = [
+                    len(self.api.accounts().get("accounts") or []),
+                    len(self.api.campaigns().get("campaigns") or []),
+                    len(self.api.chats().get("chats") or []),
+                ]
+            except Exception:
+                return
+
+            def show():
+                for lbl, val in zip(getattr(self, "_dash_vals", []), vals):
+                    try:
+                        lbl.configure(text=str(val))
+                    except Exception:
+                        pass
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _check_update_banner(self):
+        """Background version check after login: if a newer exe exists on
+        GitHub, show the dashboard banner so the user actually notices
+        (the old desktop copy keeps the old version otherwise)."""
+        def work():
+            try:
+                info = self.api.check_update()
+            except Exception:
+                return
+            if not update_available(info):
+                return
+
+            def show():
+                self._pending_upd_info = info
+                try:
+                    self.lbl_upd_banner.configure(
+                        text=f"⬆️ Доступна версия {info.get('latest')} (у тебя {info.get('current')}) — этот файл заменится сам")
+                    if not getattr(self, "_upd_banner_visible", False):
+                        self.upd_banner.pack(fill="x", padx=24, pady=(12, 0))
+                        self._upd_banner_visible = True
+                except Exception:
+                    pass
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _banner_update(self):
+        self.show_tab("update")
+        # tab_update() may have just been built; _pending_upd_info carries
+        # the available version so apply starts without another check.
+        if update_available(getattr(self, "_pending_upd_info", {}) or {}):
+            self._upd_info = self._pending_upd_info
+            self.apply_upd()
 
     def run_bg(self, fn, ok_msg: str):
         def work():
@@ -1380,7 +1497,10 @@ class App(ctk.CTk):
         self._aichat_log("Выбери аккаунт выше, впиши текст, при желании выбери картинку, поправь промпт и нажми «Сохранить». "
                          "Кнопки теста сначала сохранят настройки, потом отправят/спросят ИИ.")
 
-        def load_accs():
+        self._aichat_load_accounts()
+
+    def _aichat_load_accounts(self):
+        def work():
             res = self.api.accounts()
 
             def show():
@@ -1392,15 +1512,18 @@ class App(ctk.CTk):
                     self._aichat_sel[label] = int(a["id"])
                     values.append(label)
                 if values:
+                    prev = getattr(self, "_aichat_acc_id", None)
                     self.aichat_menu.configure(values=values)
-                    self.aichat_menu.set(values[0])
-                    self._aichat_acc_id = self._aichat_sel[values[0]]
-                    self._aichat_load_config(self._aichat_acc_id)
+                    restore = next((k for k, v in self._aichat_sel.items() if v == prev), values[0])
+                    self.aichat_menu.set(restore)
+                    self._aichat_acc_id = self._aichat_sel[restore]
+                    if prev != self._aichat_acc_id:
+                        self._aichat_load_config(self._aichat_acc_id)
                 else:
                     self.aichat_menu.configure(values=["Нет аккаунтов"])
                     self._aichat_log("Аккаунтов пока нет — добавь их во вкладке «📱 TG-аккаунты».")
             self.after(0, show)
-        threading.Thread(target=load_accs, daemon=True).start()
+        threading.Thread(target=work, daemon=True).start()
 
     def _aichat_log(self, text: str):
         try:
@@ -1557,6 +1680,316 @@ class App(ctk.CTk):
             return
         self._aichat_do("reply", msg)
 
+    # ------------------------------------------------------------------
+    # MONITORING: accounts -> people -> conversation + funnel + logs
+    # ------------------------------------------------------------------
+    def tab_monitor(self):
+        self._mon_acc_id = None  # None = not chosen yet, 0 = all accounts
+        self._mon_person: dict | None = None
+        self._mon_accounts_data: list = []
+        self._mon_people: list = []
+        self._mon_log_kind = "all"
+        f = self.content
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_rowconfigure(1, weight=1)
+        f.grid_rowconfigure(2, weight=0)
+
+        head = ctk.CTkFrame(f, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 4))
+        ctk.CTkLabel(head, text="🛰 Мониторинг аккаунтов", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(side="left")
+        ctk.CTkLabel(head, text="аккаунт → человек → переписка и статус",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(side="left", padx=12)
+        b_ref = ctk.CTkButton(head, text="🔄 Обновить всё", width=160, height=36, corner_radius=10,
+                              command=self._mon_refresh_all)
+        style_button(b_ref, primary=True)
+        b_ref.pack(side="right")
+
+        cols = ctk.CTkFrame(f, fg_color="transparent")
+        cols.grid(row=1, column=0, sticky="nsew", padx=20, pady=(6, 10))
+        cols.grid_columnconfigure(0, weight=0, minsize=292)
+        cols.grid_columnconfigure(1, weight=1)
+        cols.grid_columnconfigure(2, weight=0, minsize=360)
+        cols.grid_rowconfigure(0, weight=1)
+
+        left = ctk.CTkFrame(cols, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        ctk.CTkLabel(left, text="📱 Аккаунты", font=("Segoe UI Semibold", 14), text_color=TEXT).pack(anchor="w", padx=12, pady=(12, 4))
+        self.mon_acc_box = ctk.CTkScrollableFrame(left, fg_color="transparent")
+        self.mon_acc_box.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        ctk.CTkLabel(self.mon_acc_box, text="Загрузка…", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=8)
+
+        mid = ctk.CTkFrame(cols, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
+        mid.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
+        self.lbl_mon_mid = ctk.CTkLabel(mid, text="👥 Люди и переписки", font=("Segoe UI Semibold", 14), text_color=TEXT)
+        self.lbl_mon_mid.pack(anchor="w", padx=12, pady=(12, 4))
+        self.mon_people_box = ctk.CTkScrollableFrame(mid, fg_color="transparent")
+        self.mon_people_box.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        ctk.CTkLabel(self.mon_people_box, text="Сначала выбери аккаунт слева.", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=8)
+
+        right = ctk.CTkFrame(cols, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
+        right.grid(row=0, column=2, sticky="nsew")
+        self.mon_person_label = ctk.CTkLabel(right, text="👤 Выбери человека в середине", font=("Segoe UI Semibold", 14), text_color=TEXT)
+        self.mon_person_label.pack(anchor="w", padx=12, pady=(12, 4))
+        self.mon_funnel_box = ctk.CTkFrame(right, fg_color="transparent")
+        self.mon_funnel_box.pack(fill="x", padx=12)
+        srow = ctk.CTkFrame(right, fg_color="transparent")
+        srow.pack(fill="x", padx=12, pady=(8, 2))
+        for txt, stage, danger in [("➡️ Перешёл", "transitioned", False), ("🎣 Заманил", "converted", False),
+                                   ("🚫 Отказ", "refused", True), ("↺ Авто", "auto", False)]:
+            b = ctk.CTkButton(srow, text=txt, height=32, corner_radius=9,
+                              command=lambda s=stage: self._mon_set_stage(s))
+            style_button(b, danger=danger)
+            b.pack(side="left", fill="x", expand=True, padx=2)
+        ctk.CTkLabel(right, text="💬 Переписка", font=("Segoe UI Semibold", 13), text_color=TEXT).pack(anchor="w", padx=12, pady=(8, 2))
+        self.mon_thread_box = ctk.CTkScrollableFrame(right, fg_color="transparent")
+        self.mon_thread_box.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+
+        logs_wrap = ctk.CTkFrame(f, fg_color="transparent")
+        logs_wrap.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 14))
+        lrow = ctk.CTkFrame(logs_wrap, fg_color="transparent")
+        lrow.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(lrow, text="🖥 Логи", font=("Segoe UI Semibold", 14), text_color=TEXT).pack(side="left", padx=(0, 12))
+        self.mon_log_btns: dict = {}
+        for kind, txt in [("all", "Всё вместе"), ("warmup", "🔥 Прогрев"), ("send", "📣 Рассылка"), ("incoming", "💬 Входящие")]:
+            b = ctk.CTkButton(lrow, text=txt, width=130, height=32, corner_radius=9,
+                              command=lambda k=kind: self._mon_set_log_kind(k))
+            style_button(b, primary=(kind == "all"))
+            b.pack(side="left", padx=3)
+            self.mon_log_btns[kind] = b
+        b_lref = ctk.CTkButton(lrow, text="🔄 Логи", width=100, height=32, corner_radius=9,
+                               command=self._mon_load_logs)
+        style_button(b_lref)
+        b_lref.pack(side="right")
+        self.mon_logs_box = ctk.CTkScrollableFrame(logs_wrap, fg_color=BG, corner_radius=12, height=168)
+        self.mon_logs_box.pack(fill="x")
+
+        self._mon_refresh_all()
+
+    def _mon_refresh_all(self):
+        def work():
+            res = self.api.monitor_accounts()
+
+            def show():
+                accs = res.get("accounts") or []
+                self._mon_accounts_data = accs
+                ids = [int(a["id"]) for a in accs]
+                if getattr(self, "_mon_acc_id", None) is None:
+                    self._mon_acc_id = ids[0] if ids else 0
+                elif self._mon_acc_id != 0 and self._mon_acc_id not in ids:
+                    self._mon_acc_id = ids[0] if ids else 0
+                self._mon_render_accounts()
+                self._mon_load_conversations()
+                self._mon_load_logs()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_render_accounts(self):
+        for w in self.mon_acc_box.winfo_children():
+            w.destroy()
+        total_persons = 0
+
+        def acc_btn(aid, title, sub):
+            b = ctk.CTkButton(self.mon_acc_box, text=f"{title}\n{sub}", height=56, anchor="w", corner_radius=10,
+                              command=lambda a=aid: self._mon_select_account(a))
+            style_button(b, primary=(self._mon_acc_id == aid))
+            b.pack(fill="x", pady=3, padx=4)
+
+        for a in self._mon_accounts_data:
+            total_persons += int((a.get("stats") or {}).get("persons") or 0)
+        acc_btn(0, "🌐 Все аккаунты", f"людей всего: {total_persons}")
+        if not self._mon_accounts_data:
+            ctk.CTkLabel(self.mon_acc_box, text="Аккаунтов пока нет — добавь во вкладке «📱 TG-аккаунты».",
+                         font=("Segoe UI", 12), text_color=MUTED, wraplength=260).pack(anchor="w", padx=8, pady=6)
+            return
+        for a in self._mon_accounts_data:
+            st = a.get("stats") or {}
+            title = f"{SPAM_DOT.get(str(a.get('spam_status')), '⚪')} {a.get('phone') or a.get('id')}"
+            sub = (f"📨{st.get('sent', 0)} 💬{st.get('replied', 0)} 👀{st.get('interested', 0)} "
+                   f"➡️{st.get('transitioned', 0)} 🎣{st.get('converted', 0)} · 🔥день {a.get('warmup_day', 1)} · сегодня {a.get('sent_today', 0)}")
+            acc_btn(int(a["id"]), title, sub)
+
+    def _mon_select_account(self, account_id: int):
+        self._mon_acc_id = int(account_id or 0)
+        self._mon_person = None
+        self._mon_render_accounts()
+        try:
+            self.mon_person_label.configure(text="👤 Выбери человека в середине")
+            for w in self.mon_funnel_box.winfo_children():
+                w.destroy()
+            for w in self.mon_thread_box.winfo_children():
+                w.destroy()
+        except Exception:
+            pass
+        self._mon_load_conversations()
+        self._mon_load_logs()
+
+    def _mon_load_conversations(self):
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+
+        def work():
+            res = self.api.monitor_conversations(aid or None)
+
+            def show():
+                if not res.get("ok"):
+                    self.toast(res.get("error", "Не загрузились переписки"), BAD)
+                    return
+                self._mon_people = res.get("people") or []
+                self._mon_render_people()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_render_people(self):
+        for w in self.mon_people_box.winfo_children():
+            w.destroy()
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+        self.lbl_mon_mid.configure(text=f"👥 Люди и переписки — {'все аккаунты' if aid == 0 else 'аккаунт #' + str(aid)}")
+        if not self._mon_people:
+            ctk.CTkLabel(self.mon_people_box, text="Переписок пока нет. Отправь первую рассылку или тест из «💬 ИИ-переписка» — человек появится здесь.",
+                         font=("Segoe UI", 12), text_color=MUTED, wraplength=420).pack(anchor="w", padx=8, pady=8)
+            return
+        for p in self._mon_people:
+            stage = str(p.get("stage") or "sent")
+            meta = STAGE_META.get(stage, (str(p.get("stage_label") or stage), MUTED))
+            manual_mark = " ✋" if p.get("manual_stage") not in (None, "auto") else ""
+            snippet = (p.get("last_incoming") or p.get("last_outgoing") or "—")[:64]
+            when = str(p.get("last_at") or "")[5:16]
+            is_sel = bool(self._mon_person) and str(self._mon_person.get("user_id")) == str(p.get("user_id")) \
+                and int(self._mon_person.get("account_id") or 0) == int(p.get("account_id") or 0)
+            b = ctk.CTkButton(self.mon_people_box,
+                              text=f"{meta[0]}{manual_mark} · @{p.get('username')}\n{snippet} · {when}",
+                              height=54, anchor="w", corner_radius=10,
+                              command=lambda pp=p: self._mon_select_person(pp))
+            style_button(b, primary=is_sel)
+            b.pack(fill="x", pady=3, padx=4)
+
+    def _mon_select_person(self, person: dict):
+        self._mon_person = {"account_id": int(person.get("account_id") or 0),
+                            "user_id": str(person.get("user_id") or ""),
+                            "username": str(person.get("username") or "")}
+        self._mon_render_people()
+        self._mon_load_thread()
+
+    def _mon_load_thread(self):
+        person = dict(getattr(self, "_mon_person", None) or {})
+        if not person.get("user_id"):
+            return
+
+        def work():
+            res = self.api.monitor_thread(int(person.get("account_id") or 0), str(person["user_id"]))
+
+            def show():
+                cur = getattr(self, "_mon_person", None) or {}
+                if str(cur.get("user_id")) != str(person.get("user_id")):
+                    return
+                if not res.get("ok"):
+                    self.toast(res.get("error", "Не загрузилась переписка"), BAD)
+                    return
+                self.mon_person_label.configure(text=f"👤 @{res.get('username') or person.get('username')} · id {res.get('user_id')}")
+                self._mon_render_funnel(str(res.get("stage") or "sent"))
+                self._mon_render_thread(res.get("messages") or [])
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_render_funnel(self, stage: str):
+        for w in self.mon_funnel_box.winfo_children():
+            w.destroy()
+        rank = STAGE_FUNNEL.index(stage) if stage in STAGE_FUNNEL else -1
+        for i, st in enumerate(STAGE_FUNNEL):
+            reached = rank >= 0 and i <= rank
+            col = STAGE_META[st][1] if reached else MUTED
+            row = ctk.CTkFrame(self.mon_funnel_box, fg_color="transparent")
+            row.pack(fill="x", pady=1)
+            ctk.CTkLabel(row, text="●", font=("Segoe UI", 13), text_color=col).pack(side="left", padx=(2, 6))
+            ctk.CTkLabel(row, text=STAGE_META[st][0],
+                         font=("Segoe UI Semibold" if st == stage else "Segoe UI", 12),
+                         text_color=col).pack(side="left")
+            if st == stage:
+                ctk.CTkLabel(row, text="← сейчас", font=("Segoe UI", 11), text_color=col).pack(side="left", padx=8)
+        if stage == "refused":
+            row = ctk.CTkFrame(self.mon_funnel_box, fg_color="transparent")
+            row.pack(fill="x", pady=1)
+            ctk.CTkLabel(row, text="●", font=("Segoe UI", 13), text_color=STAGE_META["refused"][1]).pack(side="left", padx=(2, 6))
+            ctk.CTkLabel(row, text="🚫 Отказ", font=("Segoe UI Semibold", 12), text_color=STAGE_META["refused"][1]).pack(side="left")
+
+    def _mon_render_thread(self, messages: list):
+        for w in self.mon_thread_box.winfo_children():
+            w.destroy()
+        if not messages:
+            ctk.CTkLabel(self.mon_thread_box, text="Сообщений пока нет.", font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=8, pady=8)
+            return
+        for m in messages:
+            is_out = str(m.get("dir")) == "out"
+            row = ctk.CTkFrame(self.mon_thread_box, fg_color="transparent")
+            row.pack(fill="x", pady=3, padx=6)
+            who = "📤 Аккаунт" if is_out else "👤 Собеседник"
+            when = str(m.get("time") or "")[5:16]
+            lab = ctk.CTkLabel(row, text=f"{who} · {when}\n{m.get('text') or '…'}",
+                               fg_color="#12352a" if is_out else "#1e2c47", corner_radius=10,
+                               wraplength=330, justify="left", text_color=TEXT, font=("Segoe UI", 12))
+            lab.pack(anchor="e" if is_out else "w", padx=8, pady=4, ipadx=8, ipady=4)
+
+    def _mon_set_stage(self, stage: str):
+        person = getattr(self, "_mon_person", None)
+        if not person or not person.get("user_id"):
+            self.toast("Сначала выбери человека в середине", BAD)
+            return
+        acc_id, uid = int(person.get("account_id") or 0), str(person["user_id"])
+
+        def work():
+            res = self.api.monitor_set_stage(acc_id, uid, stage)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD)
+                if res.get("ok"):
+                    self._mon_load_conversations()
+                    self._mon_load_thread()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_set_log_kind(self, kind: str):
+        self._mon_log_kind = kind
+        for k, b in getattr(self, "mon_log_btns", {}).items():
+            style_button(b, primary=(k == kind))
+        self._mon_load_logs()
+
+    def _mon_load_logs(self):
+        kind = getattr(self, "_mon_log_kind", "all")
+        aid = int(getattr(self, "_mon_acc_id", 0) or 0)
+
+        def work():
+            res = self.api.monitor_logs(kind, aid or None, 80)
+
+            def show():
+                if not res.get("ok"):
+                    self.toast(res.get("error", "Не загрузились логи"), BAD)
+                    return
+                self._mon_render_logs(res.get("logs") or [])
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mon_render_logs(self, rows: list):
+        for w in self.mon_logs_box.winfo_children():
+            w.destroy()
+        if not rows:
+            ctk.CTkLabel(self.mon_logs_box, text="Логов пока нет — запусти прогрев, рассылку или напиши тест из «💬 ИИ-переписка».",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=10, pady=8)
+            return
+        for r in rows:
+            kind = str(r.get("kind") or "")
+            klabel, kcol = LOG_KIND_META.get(kind, (kind, MUTED))
+            status = str(r.get("status") or "")
+            scol = OK if status in ("ok", "done", "success") else BAD if status.startswith(("error", "fail")) else MUTED
+            row = ctk.CTkFrame(self.mon_logs_box, fg_color=CARD2, corner_radius=8)
+            row.pack(fill="x", pady=2, padx=4)
+            ctk.CTkLabel(row, text=str(r.get("time") or "")[5:19], font=("Consolas", 10), text_color=MUTED).pack(side="left", padx=(10, 6), pady=5)
+            ctk.CTkLabel(row, text=klabel, font=("Segoe UI Semibold", 12), text_color=kcol).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(row, text=str(r.get("phone") or "—"), font=("Segoe UI", 12), text_color=TEXT).pack(side="left", padx=(0, 8))
+            main_txt = f"{r.get('target') or ''} · {str(r.get('text') or '')[:110]}"
+            ctk.CTkLabel(row, text=main_txt, font=("Segoe UI", 12), text_color=TEXT, wraplength=540, anchor="w").pack(side="left", fill="x", expand=True, padx=(0, 8))
+            if r.get("error"):
+                ctk.CTkLabel(row, text=str(r["error"])[:80], font=("Segoe UI", 11), text_color=BAD).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(row, text=f"[{status or '…'}]", font=("Consolas", 11), text_color=scol).pack(side="right", padx=(0, 10))
+
     def tab_prompt(self):
         f = self.content
         ctk.CTkLabel(f, text="📝 Системный промпт ИИ (Cloudflare)", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
@@ -1578,7 +2011,7 @@ class App(ctk.CTk):
     def tab_update(self):
         f = self.content
         ctk.CTkLabel(f, text="⬆️ Автообновление", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
-        ctk.CTkLabel(f, text="Если выйдет новая версия — этот же exe скачает её, заменит себя и запустится снова. Браузер не открывается.",
+        ctk.CTkLabel(f, text="Если выйдет новая версия — этот же exe скачает её, заменит себя (именно тот файл, с которого ты запустился, хоть на рабочем столе) и запустится снова. Браузер не открывается.",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
         self._upd_info: dict = {}
         self.txt_upd = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 13))
@@ -1586,7 +2019,15 @@ class App(ctk.CTk):
         self.btn_upd = ctk.CTkButton(f, text="🔄 Проверить сейчас", height=42, corner_radius=10, command=self.check_upd)
         style_button(self.btn_upd, primary=True)
         self.btn_upd.pack(fill="x", padx=22, pady=(0, 18))
-        self.check_upd()
+        pending = getattr(self, "_pending_upd_info", {}) or {}
+        if update_available(pending):
+            self._upd_info = pending
+            self._upd_show(f"Текущая версия: {pending.get('current')}\nПоследняя: {pending.get('latest')}\n"
+                           "Статус: ⬇️ Доступно обновление — нажми кнопку ниже: новый exe скачается, "
+                           "заменит именно этот файл (хоть на рабочем столе) и запустится снова.")
+            self.btn_upd.configure(text="⬇️ Скачать и обновить сейчас", state="normal", command=self.apply_upd)
+        else:
+            self.check_upd()
 
     def _upd_show(self, text: str):
         self.txt_upd.delete("1.0", "end")

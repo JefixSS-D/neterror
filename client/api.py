@@ -279,6 +279,26 @@ class ClientAPI:
                          json={"account_id": int(account_id), "message": message, "history": history or []},
                          timeout=120)
 
+    # --- Мониторинг аккаунтов / переписок / логов ---
+    def monitor_accounts(self) -> dict:
+        return self._req("GET", "/api/monitor/accounts", timeout=20)
+
+    def monitor_conversations(self, account_id: int | None = None) -> dict:
+        q = f"?account_id={int(account_id)}" if account_id else ""
+        return self._req("GET", f"/api/monitor/conversations{q}", timeout=20)
+
+    def monitor_thread(self, account_id: int, user_id: str) -> dict:
+        return self._req("GET", f"/api/monitor/thread?account_id={int(account_id or 0)}&user_id={user_id}", timeout=20)
+
+    def monitor_set_stage(self, account_id: int, user_id: str, stage: str) -> dict:
+        return self._req("POST", "/api/monitor/stage",
+                         json={"account_id": int(account_id or 0), "user_id": str(user_id), "stage": stage},
+                         timeout=15)
+
+    def monitor_logs(self, kind: str = "all", account_id: int | None = None, limit: int = 80) -> dict:
+        q = f"?kind={kind}&limit={int(limit)}" + (f"&account_id={int(account_id)}" if account_id else "")
+        return self._req("GET", f"/api/monitor/logs{q}", timeout=20)
+
     def actions(self) -> dict:
         return self._req("GET", "/api/ai/actions")
 
