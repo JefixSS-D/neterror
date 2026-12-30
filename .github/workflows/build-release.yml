@@ -32,7 +32,6 @@ jobs:
       - name: Build EXE (PyArmor obfuscated)
         id: build_obf
         run: |
-          pyarmor cfg pack:pyi_options = "-w --hidden-import customtkinter --add-data VERSION;."
           pyarmor gen --pack FC -r client/desktop.py
           if (Test-Path dist\desktop.exe) { Move-Item -Force dist\desktop.exe dist\net_error_bot.exe }
 
