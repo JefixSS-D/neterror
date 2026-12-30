@@ -54,18 +54,60 @@ class App(ctk.CTk):
         self.geometry("1180x760")
         self.minsize(980, 640)
         self.configure(fg_color=BG)
-        from client.local_server import start_local_server
-        try:
-            local_url = start_local_server(8765)
-        except Exception as e:
-            raise SystemExit(f"Не удалось запустить встроенный сервер: {e}")
-        self.api = ClientAPI(local_url)
+        self.api = None  # created after the embedded server is up (see _boot)
         self.tunnel_url = ""
         self.tunnel_proc = None
         self.hist: list[dict] = []
         self.current_tab = "dashboard"
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
+        # Show the window FIRST, then start the embedded server in a background
+        # thread. Starting it synchronously here meant a slow/failed start left
+        # the user staring at nothing (windowed exe + SystemExit = silent exit).
+        self.lbl_startup = ctk.CTkLabel(
+            self,
+            text="⏳ Запускаю встроенный сервер…\nПервый запуск может занять до 20–30 секунд, не кликай несколько раз подряд.",
+            font=("Segoe UI", 16), text_color=ACCENT,
+        )
+        self.lbl_startup.pack(expand=True)
+        self.update_idletasks()
+        self.update()
+        threading.Thread(target=self._boot, daemon=True, name="neterror-boot").start()
+
+    def _boot(self):
+        """Background startup: embedded server + API client, then show login."""
+        try:
+            from client.local_server import log_startup, start_local_server
+            local_url = start_local_server(8765)
+            api = ClientAPI(local_url)
+            log_startup(f"GUI boot OK, server={local_url}, hwid={api.hwid}")
+        except Exception as e:  # noqa: BLE001 - surfaced in the UI + log
+            try:
+                from client.local_server import log_startup
+                log_startup(f"GUI boot FAILED: {e!r}")
+            except Exception:
+                pass
+            self.after(0, lambda: self._on_boot_error(str(e)))
+            return
+        self.after(0, lambda: self._on_boot_ready(api))
+
+    def _on_boot_ready(self, api):
+        self.api = api
         self.login_screen()
+
+    def _on_boot_error(self, message: str):
+        from tkinter import messagebox
+
+        from core.paths import DATA_DIR
+
+        self.lbl_startup.configure(
+            text=f"❌ Не удалось запустить встроенный сервер.\n{message}\n\nПодробный лог: {DATA_DIR / 'startup.log'}",
+            text_color=BAD,
+        )
+        messagebox.showerror(
+            "net_error_bot — ошибка запуска",
+            f"Встроенный сервер не запустился.\n\n{message}\n\nЛог записан в:\n{DATA_DIR / 'startup.log'}",
+            parent=self,
+        )
 
     # ------------------------------------------------------------------
     # LOGIN
