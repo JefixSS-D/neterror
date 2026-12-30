@@ -1292,7 +1292,10 @@ class App(ctk.CTk):
             def restart():
                 self.toast("♻️ Перезапускаюсь с новой версией…", OK)
                 self.destroy()
-                sys.exit(0)
+                # Immediate exit (not sys.exit): release the exe file locks
+                # NOW so the updater bat can replace us without a lingering
+                # process keeping the old image alive.
+                os._exit(0)
             self.after(0, restart)
         threading.Thread(target=work, daemon=True).start()
 

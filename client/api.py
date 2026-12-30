@@ -35,22 +35,80 @@ def update_available(info: dict) -> bool:
     return bool(info.get("update_available") and info.get("exe_url"))
 
 
+def _verify_downloaded(path: Path, expected_total: int = 0) -> None:
+    """Sanity-check the downloaded exe before the updater touches the
+    currently installed one: full size (when known) and MZ header."""
+    size = path.stat().st_size
+    if size < 1024 * 1024:
+        raise RuntimeError("Скачанный файл слишком маленький — это не exe.")
+    if expected_total and size != expected_total:
+        raise RuntimeError(
+            f"Скачивание оборвалось: получено {size // 1048576} МБ из "
+            f"{expected_total // 1048576} МБ. Нажми обновление ещё раз."
+        )
+    with open(path, "rb") as fh:
+        if fh.read(2) != b"MZ":
+            raise RuntimeError("Скачанный файл не является exe (нет MZ-заголовка).")
+
+
 def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
-    """Small Windows updater: waits for our process to exit, replaces the
-    running exe, relaunches it. (A running exe cannot overwrite itself.)"""
+    """Small Windows updater.
+
+    Robust sequence (the naive 'move then start' could launch a truncated
+    file, dying with 'Failed to load Python DLL' from the PyInstaller temp
+    extraction):
+    1. taskkill the previous instance so the exe file unlocks;
+    2. copy the new exe NEXT TO the target ('<target>.new', same folder)
+       and verify the copied size matches the download byte-for-byte;
+    3. rename it over the target (same-folder rename = atomic);
+    4. relaunch with TEMP pointed at a fresh app-owned folder so the
+       onefile extraction never races %TEMP% cleaners / AV leftovers.
+    If the in-place replace still fails (file locked), fall back to running
+    the downloaded copy directly instead of a half-replaced target.
+    """
     bat = new_exe.parent / "apply_update.bat"
-    script = (
-        "@echo off\r\n"
-        "title net_error_bot updater\r\n"
-        "for /L %%I in (1,1,30) do (\r\n"
-        f'  move /y "{new_exe}" "{target_exe}" >nul 2>&1 && goto moved\r\n'
-        "  timeout /t 1 /nobreak >nul\r\n"
-        ")\r\n"
-        ":moved\r\n"
-        f'start "" "{target_exe}"\r\n'
-        'del "%~f0"\r\n'
-    )
-    bat.write_text(script, encoding="utf-8")
+    tmp_new = str(target_exe) + ".new"
+    lines = [
+        "@echo off",
+        "title net_error_bot updater",
+        'if "%LOCALAPPDATA%"=="" goto notemp',
+        'set "TEMP=%LOCALAPPDATA%\\net_error_bot\\pyi_temp"',
+        'set "TMP=%LOCALAPPDATA%\\net_error_bot\\pyi_temp"',
+        'if not exist "%TEMP%" mkdir "%TEMP%"',
+        ":notemp",
+        f'taskkill /IM "{target_exe.name}" /F >nul 2>&1',
+        f'set "SRC={new_exe}"',
+        f'set "DST={target_exe}"',
+        f'set "TMPNEW={tmp_new}"',
+        "set /A N=0",
+        ":copyloop",
+        "set /A N+=1",
+        'copy /y "%SRC%" "%TMPNEW%" >nul 2>&1',
+        'set "SS=0"',
+        'for %%F in ("%SRC%") do set "SS=%%~zF"',
+        'set "DS=0"',
+        'for %%F in ("%TMPNEW%") do set "DS=%%~zF"',
+        'if "%SS%"=="%DS%" if not "%SS%"=="0" goto verok',
+        "if %N% LSS 30 timeout /t 1 /nobreak >nul & goto copyloop",
+        "goto fallback",
+        ":verok",
+        "set /A N=0",
+        ":moveloop",
+        "set /A N+=1",
+        'move /y "%TMPNEW%" "%DST%" >nul 2>&1 && goto moved',
+        "if %N% LSS 60 timeout /t 1 /nobreak >nul & goto moveloop",
+        "goto fallback",
+        ":moved",
+        "timeout /t 2 /nobreak >nul",
+        'start "" "%DST%"',
+        "goto done",
+        ":fallback",
+        'start "" "%SRC%"',
+        ":done",
+        'del "%~f0"',
+        "",
+    ]
+    bat.write_text("\r\n".join(lines), encoding="utf-8")
     return bat
 
 
@@ -277,8 +335,7 @@ class ClientAPI:
                     done += len(chunk)
                     if progress_cb is not None:
                         progress_cb(done, total)
-        if dest.stat().st_size < 1024 * 1024:
-            raise RuntimeError("Скачанный файл слишком маленький — это не exe.")
+        _verify_downloaded(dest, total)
         return dest
 
     def apply_update(self, downloaded: Path) -> None:
