@@ -21,20 +21,35 @@ async def send_campaign(campaign_id):
 
     handler = campaign[2]
     templates = await db.get_templates()
+    if campaign[4]:
+        wanted = {int(x) for x in str(campaign[4]).split(",") if x.strip().isdigit()}
+        templates = [t for t in templates if t[0] in wanted] or templates
     if not templates:
         templates = [(None, "🎁 За подарком: {handler}", 1)]
+
+    allowed_accs = None
+    if campaign[3]:
+        allowed_accs = {int(x) for x in str(campaign[3]).split(",") if x.strip().isdigit()}
 
     users = await db.get_unsent_users(limit=500)
     client = None
     current_acc = None
+    idle_rounds = 0
 
     for user in users:
-        # Берём первый активный аккаунт без спам-блока
+        # Берём активный аккаунт без спам-блока (с учётом списка кампании)
         accs = await db.get_active_accounts()
+        if allowed_accs is not None:
+            accs = [a for a in accs if a[0] in allowed_accs]
         if not accs:
-            print("[sender] нет активных аккаунтов без спам-блока")
+            idle_rounds += 1
+            print("[sender] нет доступных аккаунтов без спам-блока")
+            if idle_rounds >= 3:
+                print("[sender] остановка кампании: нет свободных аккаунтов")
+                break
             await asyncio.sleep(60)
             continue
+        idle_rounds = 0
 
         acc = accs[0]
 

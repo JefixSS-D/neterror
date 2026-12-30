@@ -1,0 +1,297 @@
+"""Unified authenticated API + protection layer for the existing web panel.
+
+Imported by server.py; attaches routes and middleware to app.app.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import zipfile
+from pathlib import Path
+
+from fastapi import Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+
+from app import app, templates
+from config import DB_PATH, MEDIA_DIR, SESSIONS_DIR
+from core import store
+from core.ai_assistant import handle_message, run_action, undo_action
+from core.ai_message import generate_variants
+from core.cloudflare_ai import ai_ready
+from core.default_prompt import DEFAULT_SYSTEM_PROMPT
+from core.security import get_hwid
+from core.updater import check_update
+
+OPEN_PATHS = {"/health", "/api/version", "/api/auth/login", "/login", "/static"}
+
+
+def _token_from_request(request: Request) -> str:
+    return (
+        request.headers.get("X-Auth-Token")
+        or request.cookies.get("ne_token")
+        or request.query_params.get("token")
+        or ""
+    )
+
+
+def _hwid_from_request(request: Request) -> str:
+    return request.headers.get("X-HWID") or request.cookies.get("ne_hwid") or get_hwid()
+
+
+@app.middleware("http")
+async def auth_guard(request: Request, call_next):
+    path = request.url.path
+    if path in OPEN_PATHS or any(path.startswith(p + "/") for p in OPEN_PATHS if p != "/login"):
+        return await call_next(request)
+
+    token = _token_from_request(request)
+    hwid = _hwid_from_request(request)
+    resolved = await store.resolve_token(token, hwid) if token else None
+    if not resolved:
+        if path.startswith("/api/"):
+            return JSONResponse({"ok": False, "error": "Нужна авторизация / HWID не совпадает"}, status_code=401)
+        return RedirectResponse("/login", status_code=303)
+    user, perms = resolved
+    request.state.user = user
+    request.state.perms = perms
+    request.state.token = token
+    if path.startswith("/api/"):
+        # Enforce per-feature permissions centrally — founder toggle applies immediately.
+        feature = {
+            "ai": "ai_chat", "users": "users_manage", "settings": "settings",
+            "sync": "exe_access", "actions": "ai_chat", "bot": "bot_manage",
+        }.get(path.split("/")[2] if len(path.split("/")) > 2 else "", "")
+        if feature and not perms.get(feature):
+            return JSONResponse({"ok": False, "error": "Доступ отключён администратором"}, status_code=403)
+    return await call_next(request)
+
+
+@app.on_event("startup")
+async def core_startup():
+    await store.init_store()
+    if not await store.get_setting("ai_system_prompt"):
+        await store.set_setting("ai_system_prompt", DEFAULT_SYSTEM_PROMPT)
+    update = await check_update()
+    if update.get("update_available"):
+        print(f"[update] Доступна версия {update['latest']} (текущая {update['current']})")
+    token = os.environ.get("BOT_TOKEN", "") or await store.get_setting("bot_token")
+    if token:
+        from core.bot_manager import restart_bot, start_watchdog
+        restart_bot(token)
+        start_watchdog()
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True, "service": "net_error_bot", "ai_ready": await ai_ready()}
+
+
+@app.get("/api/version")
+async def api_version():
+    return await check_update()
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    return templates.TemplateResponse(request, "login.html", {"error": request.query_params.get("error", "")})
+
+
+@app.post("/api/auth/login")
+async def api_login(request: Request):
+    data = await request.json()
+    res = await store.authenticate(
+        str(data.get("login", "")), str(data.get("password", "")),
+        str(data.get("hwid") or get_hwid()), bool(data.get("bind_hwid", False)),
+    )
+    if not res:
+        return JSONResponse({"ok": False, "error": "Неверный логин/пароль или HWID не в базе"}, status_code=401)
+    resp = JSONResponse({"ok": True, **res})
+    resp.set_cookie("ne_token", res["token"], httponly=True, samesite="lax")
+    resp.set_cookie("ne_hwid", res["user"]["hwid"], httponly=True, samesite="lax")
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def api_logout(request: Request):
+    await store.revoke_token(_token_from_request(request))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("ne_token")
+    resp.delete_cookie("ne_hwid")
+    return resp
+
+
+@app.get("/api/me")
+async def api_me(request: Request):
+    return {"ok": True, "user": store.user_public(request.state.user),
+            "permissions": request.state.perms, "hwid": _hwid_from_request(request),
+            "ai_ready": await ai_ready(), "update": await check_update()}
+
+
+@app.get("/api/state")
+async def api_state(request: Request):
+    """Fast poll endpoint: instant reflection of any founder permission change."""
+    user = await store.get_user(request.state.user["id"])
+    return {"ok": True, "enabled": bool(user and user["enabled"]),
+            "permissions": await store.effective_permissions(user or request.state.user),
+            "must_change_password": bool(user and user["must_change_password"])}
+
+
+@app.post("/api/ai/chat")
+async def api_ai_chat(request: Request):
+    data = await request.json()
+    if not request.state.perms.get("ai_chat"):
+        return JSONResponse({"ok": False, "error": "ИИ отключён"}, status_code=403)
+    return await handle_message(request.state.user, request.state.perms,
+                                str(data.get("message", "")), data.get("history"))
+
+
+@app.post("/api/actions/run")
+async def api_run_action(request: Request):
+    data = await request.json()
+    return await run_action(request.state.user, request.state.perms,
+                            str(data.get("action_type", "none")), data.get("args", {}),
+                            str(data.get("description", "")))
+
+
+@app.get("/api/ai/actions")
+async def api_ai_actions(request: Request):
+    return {"ok": True, "actions": await store.list_ai_actions(50)}
+
+
+@app.post("/api/ai/undo")
+async def api_ai_undo(request: Request):
+    if not request.state.perms.get("ai_undo"):
+        return JSONResponse({"ok": False, "error": "Откат отключён"}, status_code=403)
+    data = await request.json()
+    return await undo_action(request.state.user["id"], int(data.get("action_id", 0)))
+
+
+@app.get("/api/prompt")
+async def api_get_prompt(request: Request):
+    return {"ok": True, "prompt": await store.get_setting("ai_system_prompt", DEFAULT_SYSTEM_PROMPT),
+            "model": await store.get_setting("cf_ai_model", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")}
+
+
+@app.post("/api/prompt")
+async def api_set_prompt(request: Request):
+    if not request.state.perms.get("prompt_edit"):
+        return JSONResponse({"ok": False, "error": "Редактирование промпта отключено"}, status_code=403)
+    data = await request.json()
+    return await run_action(request.state.user, request.state.perms, "set_prompt",
+                            {"prompt": str(data.get("prompt", ""))}, "Изменение промпта ИИ")
+
+
+@app.post("/api/ai/message")
+async def api_ai_message(request: Request):
+    if not request.state.perms.get("ai_message"):
+        return JSONResponse({"ok": False, "error": "Генерация сообщений отключена"}, status_code=403)
+    data = await request.json()
+    variants = await generate_variants(
+        str(data.get("base", "")), int(data.get("count", 3)),
+        str(data.get("style", "дружелюбно")), str(data.get("alphabet", "mixed")),
+        float(data.get("intensity", 0.35)),
+    )
+    return {"ok": True, "variants": variants}
+
+
+@app.get("/api/users")
+async def api_users(request: Request):
+    if not request.state.perms.get("users_manage"):
+        return JSONResponse({"ok": False, "error": "Только основатель"}, status_code=403)
+    return {"ok": True, "users": await store.list_users(), "features": store.FEATURES}
+
+
+@app.post("/api/users")
+async def api_create_user(request: Request):
+    data = await request.json()
+    return await run_action(request.state.user, request.state.perms, "create_user", data, "Создание пользователя")
+
+
+@app.post("/api/users/{user_id}/update")
+async def api_update_user(user_id: int, request: Request):
+    data = await request.json()
+    data["login"] = (await store.get_user(user_id))["login"]
+    return await run_action(request.state.user, request.state.perms, "update_user", data, "Обновление пользователя")
+
+
+@app.post("/api/users/{user_id}/permission")
+async def api_set_permission(user_id: int, request: Request):
+    data = await request.json()
+    target = await store.get_user(user_id)
+    if not target:
+        return {"ok": False, "reply": "Пользователь не найден"}
+    return await run_action(request.state.user, request.state.perms, "set_permission",
+                            {"login": target["login"], "feature": data.get("feature"),
+                             "allowed": data.get("allowed", True)}, "Изменение права")
+
+
+@app.post("/api/password")
+async def api_change_password(request: Request):
+    data = await request.json()
+    old = str(data.get("old_password", ""))
+    new = str(data.get("new_password", ""))
+    user = request.state.user
+    from core.security import verify_password
+    if not verify_password(old, user["password_hash"]) or len(new) < 8:
+        return {"ok": False, "error": "Старый пароль неверен или новый короче 8 символов"}
+    await store.set_password(user["id"], new, must_change=False)
+    await store.audit(user["id"], "change_password", "Пароль изменён")
+    return {"ok": True, "reply": "✅ Пароль изменён"}
+
+
+@app.get("/api/sync/download")
+async def api_sync_download(request: Request):
+    """Download server data.db + sessions on login, only for whitelisted HWID."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        if Path(DB_PATH).exists():
+            z.write(DB_PATH, "data.db")
+        sessions = Path(SESSIONS_DIR)
+        if sessions.exists():
+            for f in sessions.iterdir():
+                if f.is_file():
+                    z.write(f, f"sessions/{f.name}")
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=net_error_data.zip"})
+
+
+@app.post("/api/check-update")
+async def api_check_update(request: Request):
+    return await check_update(force=True)
+
+
+@app.get("/api/bot/status")
+async def api_bot_status(request: Request):
+    if not request.state.perms.get("bot_manage"):
+        return JSONResponse({"ok": False, "error": "Только основатель"}, status_code=403)
+    return {"ok": True, **await __import__("core.bot_manager", fromlist=["bot_status"]).bot_status()}
+
+
+@app.post("/api/bot/create")
+async def api_bot_create(request: Request):
+    if not request.state.perms.get("bot_manage"):
+        return JSONResponse({"ok": False, "error": "Только основатель"}, status_code=403)
+    data = await request.json()
+    return await __import__("core.bot_manager", fromlist=["create_bot_via_botfather"]).create_bot_via_botfather(
+        str(data.get("display_name", "")), str(data.get("username", ""))
+    )
+
+
+@app.post("/api/bot/auto-replace")
+async def api_bot_auto(request: Request):
+    if not request.state.perms.get("bot_manage"):
+        return JSONResponse({"ok": False, "error": "Только основатель"}, status_code=403)
+    data = await request.json()
+    await store.set_setting("bot_auto_replace", "1" if data.get("enabled", True) else "0")
+    return {"ok": True, "reply": "✅ Автозамена бота обновлена"}
+
+
+@app.get("/panel/users", response_class=HTMLResponse)
+async def panel_users_page(request: Request):
+    if not request.state.perms.get("users_manage"):
+        return HTMLResponse("<h3>Доступ только для основателя</h3>", status_code=403)
+    return templates.TemplateResponse(request, "panel_users.html", {
+        "users": await store.list_users(), "features": store.FEATURES,
+        "user": store.user_public(request.state.user),
+    })

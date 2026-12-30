@@ -1,0 +1,77 @@
+name: Build Windows EXE & Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    branches: ['main']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-client.txt
+
+      - name: Bake server URL
+        env:
+          NE_SERVER_URL: ${{ vars.NE_SERVER_URL || 'https://neterror.example.com' }}
+        run: |
+          python -c "import os; open('client/server_url.py','w',encoding='utf-8').write('SERVER_URL = ' + repr(os.environ['NE_SERVER_URL'].strip().rstrip('/')))"
+
+      - name: Obfuscate core with PyArmor
+        id: obf
+        continue-on-error: true
+        run: |
+          pyarmor gen -O obfuscated -r core client
+          mkdir build_src
+          xcopy /E /I /Y obfuscated\core build_src\core
+          xcopy /E /I /Y obfuscated\client build_src\client
+          copy VERSION build_src\VERSION
+
+      - name: Build EXE (obfuscated)
+        if: steps.obf.outcome == 'success'
+        env:
+          PYTHONPATH: ${{ github.workspace }}\build_src
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --clean ^
+            --name net_error_bot ^
+            --add-data "VERSION;." ^
+            --hidden-import customtkinter ^
+            build_src/client/desktop.py
+
+      - name: Build EXE (fallback, unobfuscated)
+        if: steps.obf.outcome != 'success'
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --clean ^
+            --name net_error_bot ^
+            --add-data "VERSION;." ^
+            --hidden-import customtkinter ^
+            client/desktop.py
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: net_error_bot v1.0.0
+          make_latest: true
+          files: dist/net_error_bot.exe
+          body: |
+            Защищённый клиент net_error_bot (Windows .exe)
+            - Вход по логину/паролю + HWID (только по железу)
+            - data.db и sessions загружаются с сервера при логине
+            - ИИ-ассистент на Cloudflare Workers AI + откат любого действия
+            - Панель пользователей/прав, ИИ-генератор читаемого транслита
+            - Автообновление при каждом запуске
+            Пароль первого входа: NetError2026! (обязательно сменить)

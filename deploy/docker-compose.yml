@@ -1,0 +1,36 @@
+services:
+  neterror:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: neterror
+    restart: always
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - ../.env
+    environment:
+      NE_DB_PATH: /app/data/data.db
+      NE_SESSIONS_DIR: /app/sessions
+      NE_MEDIA_DIR: /app/media
+    volumes:
+      - neterror_data:/app/data
+      - neterror_runtime:/app/runtime
+      - neterror_sessions:/app/sessions
+      - neterror_media:/app/media
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: neterror-tunnel
+    restart: always
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+    depends_on:
+      - neterror
+    env_file:
+      - ../.env
+
+volumes:
+  neterror_data:
+  neterror_runtime:
+  neterror_sessions:
+  neterror_media:

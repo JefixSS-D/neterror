@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Пользователи и права · net_error_bot{% endblock %}
+{% block content %}
+<style>
+.pu-wrap{max-width:1180px;margin:24px auto;padding:0 16px;font-family:Inter,system-ui,sans-serif;color:#e5e7eb}
+.pu-card{background:#111827;border:1px solid #1f2937;border-radius:16px;padding:20px;margin-bottom:18px}
+.pu-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.pu-title{font-size:20px;font-weight:700;background:linear-gradient(90deg,#22d3ee,#a855f7);-webkit-background-clip:text;color:transparent}
+.pu-user{border:1px solid #1f2937;border-radius:14px;padding:16px;margin:12px 0;background:#0b1220}
+.pu-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0}
+.pu-badge{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase}
+.pu-founder{background:#7c3aed33;color:#c4b5fd}.pu-admin{background:#06b6d433;color:#67e8f9}.pu-user{background:#374151;color:#d1d5db}
+.pu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:6px;margin-top:10px}
+.pu-toggle{display:flex;justify-content:space-between;align-items:center;background:#111827;border:1px solid #1f2937;border-radius:8px;padding:7px 10px;font-size:12px}
+.pu-toggle input{accent-color:#06b6d4;cursor:pointer}
+.pu-btn{padding:9px 14px;border:0;border-radius:9px;background:linear-gradient(90deg,#06b6d4,#8b5cf6);color:#fff;font-weight:700;cursor:pointer}
+.pu-in{background:#0b1220;color:#fff;border:1px solid #374151;border-radius:8px;padding:9px;margin:4px}
+.pu-ok{color:#4ade80;font-size:13px}.pu-err{color:#f87171;font-size:13px}
+</style>
+<div class="pu-wrap">
+  <div class="pu-card pu-head">
+    <div><div class="pu-title">👑 Пользователи, HWID и права</div>
+      <div style="color:#9ca3af;font-size:12px;margin-top:4px">Любое изменение применяется к юзеру мгновенно — без перезапуска</div></div>
+    <div><button class="pu-btn" onclick="refresh()">⟳ Обновить</button></div>
+  </div>
+
+  <div class="pu-card">
+    <div class="pu-title" style="font-size:16px">➕ Новый пользователь</div>
+    <div class="pu-row" style="margin-top:12px">
+      <input id="nuLogin" class="pu-in" placeholder="логин">
+      <input id="nuPass" class="pu-in" placeholder="пароль" type="password">
+      <input id="nuHwid" class="pu-in" placeholder="HWID-... (можно позже)">
+      <select id="nuRole" class="pu-in"><option value="user">user</option><option value="admin">admin</option></select>
+      <button class="pu-btn" onclick="createUser()">Создать</button>
+    </div>
+    <div id="nuMsg"></div>
+  </div>
+
+  <div id="users"></div>
+
+  <div class="pu-card">
+    <div class="pu-title" style="font-size:16px">↩️ История действий ИИ (откат)</div>
+    <div id="actions"></div>
+  </div>
+</div>
+<script>
+const FEATURES = {{ features | tojson }};
+async function api(path, method='GET', body=null){
+  const r = await fetch(path, {method, headers:{'Content-Type':'application/json'}, body: body?JSON.stringify(body):null});
+  return await r.json();
+}
+async function refresh(){
+  const d = await api('/api/users');
+  if (!d.ok) { document.getElementById('users').innerHTML = '<div class="pu-err">Нет доступа</div>'; return; }
+  document.getElementById('users').innerHTML = d.users.map(u => {
+    const cls = u.role === 'founder' ? 'pu-founder' : u.role === 'admin' ? 'pu-admin' : 'pu-user';
+    const toggles = FEATURES.map(f => `<label class="pu-toggle"><span>${f}</span>
+      <input type="checkbox" ${u.permissions[f] ? 'checked' : ''}
+        onchange="setPerm(${u.id}, '${f}', this.checked)"></label>`).join('');
+    return `<div class="pu-user">
+      <div class="pu-head">
+        <div class="pu-row">
+          <b style="font-size:17px">${u.login}</b>
+          <span class="pu-badge ${cls}">${u.role}</span>
+          <span class="pu-badge ${u.enabled ? 'pu-founder' : 'pu-user'}">${u.enabled ? 'АКТИВЕН' : 'ОТКЛЮЧЁН'}</span>
+        </div>
+        <div class="pu-row">
+          <span style="font-size:12px;color:#9ca3af">HWID: <code>${u.hwid || 'не привязан'}</code></span>
+          <button class="pu-btn" style="background:${u.enabled ? '#ef4444' : '#22c55e'}"
+            onclick="toggleUser(${u.id}, ${!u.enabled})">${u.enabled ? 'Отключить' : 'Включить'}</button>
+        </div>
+      </div>
+      <div style="font-size:12px;color:#9ca3af;margin-top:8px">Last login: ${u.last_login || 'никогда'} · Telegram ID: ${u.tg_id || '—'}</div>
+      <div class="pu-grid">${toggles}</div>
+    </div>`;
+  }).join('');
+  const a = await api('/api/ai/actions');
+  document.getElementById('actions').innerHTML = (a.actions || []).map(x =>
+    `<div class="pu-row" style="font-size:12px;border-bottom:1px solid #1f2937;padding:6px 0">
+      <b>#${x.id}</b> ${x.action_type} — ${x.description}
+      ${x.undone ? '<span style="color:#9ca3af">откачено</span>' :
+        `<button class="pu-btn" style="padding:4px 9px;font-size:11px" onclick="undo(${x.id})">↩ откатить</button>`}
+    </div>`).join('') || 'Пока нет действий';
+}
+async function setPerm(id, feature, allowed){ const d=await api(`/api/users/${id}/permission`,'POST',{feature,allowed}); if(!d.ok) alert(d.reply||d.error); await refresh(); }
+async function toggleUser(id, enabled){ await api(`/api/users/${id}/update`,'POST',{enabled}); await refresh(); }
+async function createUser(){
+  const d = await api('/api/users','POST',{login:nuLogin.value,password:nuPass.value,hwid:nuHwid.value,role:nuRole.value});
+  document.getElementById('nuMsg').innerHTML = d.ok ? `<div class="pu-ok">${d.reply}</div>` : `<div class="pu-err">${d.reply}</div>`;
+  if(d.ok){ nuLogin.value=nuPass.value=nuHwid.value=''; await refresh(); }
+}
+async function undo(id){ const d=await api('/api/ai/undo','POST',{action_id:id}); alert(d.reply||d.error); await refresh(); }
+refresh();
+</script>
+{% endblock %}

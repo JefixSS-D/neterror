@@ -16,11 +16,24 @@ FORBIDDEN_PATHS = [
 
 
 def is_safe_path(path):
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path if os.path.isabs(path) else os.path.join(PROJECT_ROOT, path))
     for forbidden in FORBIDDEN_PATHS:
-        if abs_path.startswith(forbidden):
-            return False
-    if not abs_path.startswith(PROJECT_ROOT):
+        try:
+            if os.path.commonpath([abs_path, os.path.realpath(forbidden)]) == os.path.realpath(forbidden):
+                return False
+        except ValueError:
+            pass
+    try:
+        rel = os.path.relpath(abs_path, PROJECT_ROOT)
+    except ValueError:
+        return False
+    if rel == os.curdir or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+        return False
+    parts = rel.split(os.sep)
+    if any(p in ("sessions", "runtime", ".git", "__pycache__") for p in parts):
+        return False
+    if abs_path in (os.path.realpath(os.path.join(PROJECT_ROOT, "data.db")),
+                    os.path.realpath(os.path.join(PROJECT_ROOT, ".env"))):
         return False
     return True
 

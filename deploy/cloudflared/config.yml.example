@@ -1,0 +1,9 @@
+# Вариант с токеном (рекомендуется): tunnel создаётся в Cloudflare Dashboard → Zero Trust → Tunnels
+# и запускается через docker-compose с TUNNEL_TOKEN из .env
+tunnel: YOUR_TUNNEL_ID
+credentials-file: /etc/cloudflared/YOUR_TUNNEL_ID.json
+
+ingress:
+  - hostname: neterror.ВАШ_ДОМЕН
+    service: http://neterror:8000
+  - service: http_status:404

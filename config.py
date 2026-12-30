@@ -1,3 +1,5 @@
+import os
+
 DEFAULT_SETTINGS = {
     "api_id": "1234567",
     "api_hash": "your_api_hash",
@@ -31,6 +33,6 @@ DEFAULT_SETTINGS = {
     ]),
 }
 
-DB_PATH = "data.db"
-SESSIONS_DIR = "sessions"
-MEDIA_DIR = "media"
+DB_PATH = os.environ.get("NE_DB_PATH", "data.db")
+SESSIONS_DIR = os.environ.get("NE_SESSIONS_DIR", "sessions")
+MEDIA_DIR = os.environ.get("NE_MEDIA_DIR", "media")

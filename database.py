@@ -3,6 +3,7 @@ from config import DB_PATH
 
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode=WAL")
         await db.executescript("""
         CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
@@ -103,6 +104,20 @@ async def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
         """)
+        cur = await db.execute("PRAGMA table_info(accounts)")
+        cols = {r[1] for r in await cur.fetchall()}
+        if "sent_date" not in cols:
+            await db.execute("ALTER TABLE accounts ADD COLUMN sent_date TEXT DEFAULT CURRENT_DATE")
+        await db.commit()
+
+
+async def reset_daily_counters():
+    """Сброс дневных лимитов аккаунтов при смене суток."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """UPDATE accounts SET sent_today=0, sent_date=CURRENT_DATE
+               WHERE sent_date IS NULL OR sent_date < CURRENT_DATE"""
+        )
         await db.commit()
 
 # ===== НАСТРОЙКИ =====
@@ -222,6 +237,7 @@ async def get_all_accounts():
         return await cur.fetchall()
 
 async def get_active_account():
+    await reset_daily_counters()
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
         SELECT * FROM accounts
@@ -234,6 +250,7 @@ async def get_active_account():
         return await cur.fetchone()
 
 async def get_active_accounts():
+    await reset_daily_counters()
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
         SELECT * FROM accounts
@@ -247,7 +264,8 @@ async def get_active_accounts():
 async def inc_sent_today(account_id):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
-        UPDATE accounts SET sent_today = sent_today + 1, last_sent_at=CURRENT_TIMESTAMP
+        UPDATE accounts SET sent_today = sent_today + 1, last_sent_at=CURRENT_TIMESTAMP,
+               sent_date=CURRENT_DATE
         WHERE id=?
         """, (account_id,))
         await db.commit()

@@ -12,4 +12,8 @@ sessions/
 media/
 
 .env
+runtime/
+obfuscated/
+build_src/
+*.spec
 *.log

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import random
+import re
 import time
 from openai import OpenAI
 from telethon import TelegramClient, functions
@@ -118,12 +119,9 @@ async def ai_rate_batch(titles):
         ratings = []
         for line in result.split("\n"):
             line = line.strip()
-            for ch in line:
-                if ch.isdigit():
-                    num = int(ch)
-                    if 0 <= num <= 10:
-                        ratings.append(num)
-                        break
+            m = re.search(r"\b(10|[0-9])\b", line)
+            if m:
+                ratings.append(int(m.group(1)))
 
         while len(ratings) < len(titles):
             ratings.append(5)
@@ -181,6 +179,7 @@ async def auto_search_and_rate():
                 if hasattr(chat, 'username') and chat.username:
                     if chat.username not in found_chats:
                         found_chats[chat.username] = {
+                            "id": getattr(chat, 'id', None),
                             "username": chat.username,
                             "title": getattr(chat, 'title', ''),
                             "members": getattr(chat, 'participants_count', 0) or 0,
@@ -280,7 +279,7 @@ async def auto_search_and_rate():
     saved = 0
     for chat in rated:
         await db.save_chat(
-            chat_id=chat["username"],
+            chat_id=chat.get("id") or chat["username"],
             title=chat["title"],
             username=chat["username"],
             type_="ai_found",

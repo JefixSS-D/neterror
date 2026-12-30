@@ -1,0 +1,511 @@
+"""Beautiful dark desktop client for net_error_bot (packaged as .exe).
+
+All logic and secrets stay on the server. This app is a HWID-bound thin client:
+on login it pulls data.db + sessions into a temporary cache and removes them on logout.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import webbrowser
+
+try:
+    import customtkinter as ctk
+except ImportError:
+    raise SystemExit("Для запуска GUI нужен customtkinter: pip install customtkinter pillow")
+
+from client.api import ClientAPI, SERVER_URL
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+BG = "#0b1020"
+CARD = "#131b30"
+CARD2 = "#18223b"
+ACCENT = "#22d3ee"
+ACCENT2 = "#a855f7"
+TEXT = "#e8edf7"
+MUTED = "#8b9bb8"
+OK = "#4ade80"
+BAD = "#f87171"
+
+
+def style_button(btn, primary=False, danger=False):
+    if danger:
+        btn.configure(fg_color="#3b1720", hover_color="#5b1f2c", text_color=BAD,
+                      border_width=1, border_color="#7f1d1d")
+    elif primary:
+        btn.configure(fg_color=("#06b6d4", "#0891b2"), hover_color="#22d3ee",
+                      text_color="#04121b", font=("Segoe UI Semibold", 13))
+    else:
+        btn.configure(fg_color=CARD2, hover_color="#233154", text_color=TEXT,
+                      border_width=1, border_color="#2a3a5e")
+
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("net_error_bot · защищённая панель")
+        self.geometry("1180x760")
+        self.minsize(980, 640)
+        self.configure(fg_color=BG)
+        self.api = ClientAPI()
+        self.hist: list[dict] = []
+        self.current_tab = "dashboard"
+        self.nav_buttons: dict[str, ctk.CTkButton] = {}
+        self.login_screen()
+
+    # ------------------------------------------------------------------
+    # LOGIN
+    # ------------------------------------------------------------------
+    def login_screen(self):
+        self._clear()
+        frame = ctk.CTkFrame(self, fg_color=CARD, corner_radius=22, border_width=1, border_color="#263554")
+        frame.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.42, relheight=0.66)
+
+        ctk.CTkLabel(frame, text="✦  net_error_bot", font=("Segoe UI Bold", 32), text_color=ACCENT).pack(pady=(34, 4))
+        ctk.CTkLabel(frame, text="Защищённый доступ · привязка к железу (HWID)",
+                     font=("Segoe UI", 13), text_color=MUTED).pack(pady=(0, 24))
+
+        self.e_login = ctk.CTkEntry(frame, placeholder_text="Логин", height=44, corner_radius=10)
+        self.e_login.pack(fill="x", padx=44, pady=6)
+        self.e_pass = ctk.CTkEntry(frame, placeholder_text="Пароль", show="•", height=44, corner_radius=10)
+        self.e_pass.pack(fill="x", padx=44, pady=6)
+        self.e_server = ctk.CTkEntry(frame, placeholder_text="Адрес сервера", height=40, corner_radius=10)
+        self.e_server.insert(0, os.environ.get("NE_SERVER_URL", SERVER_URL))
+        self.e_server.pack(fill="x", padx=44, pady=6)
+
+        ctk.CTkLabel(frame, text=f"Твой HWID:  {self.api.hwid}",
+                     font=("Consolas", 11), text_color=MUTED).pack(pady=(12, 2))
+        self.lbl_login_status = ctk.CTkLabel(frame, text="", font=("Segoe UI", 12), text_color=BAD)
+        self.lbl_login_status.pack()
+
+        btn = ctk.CTkButton(frame, text="ВОЙТИ В ПАНЕЛЬ", height=46, corner_radius=12, command=self.do_login)
+        style_button(btn, primary=True)
+        btn.pack(fill="x", padx=44, pady=(12, 24))
+        self.e_login.focus()
+
+    def do_login(self):
+        self.api.server = self.e_server.get().strip().rstrip("/") or SERVER_URL
+        self.lbl_login_status.configure(text="Проверяем логин, пароль и HWID…", text_color=ACCENT)
+        login, password = self.e_login.get().strip(), self.e_pass.get()
+
+        def work():
+            res = self.api.login(login, password)
+            if not res.get("ok"):
+                self.after(0, lambda: self.lbl_login_status.configure(text=res.get("error", "Ошибка входа"), text_color=BAD))
+                return
+            sync = self.api.download_server_data()
+            self.after(0, lambda: self.main_screen(sync))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # MAIN SHELL
+    # ------------------------------------------------------------------
+    def _clear(self):
+        for w in self.winfo_children():
+            w.destroy()
+
+    def main_screen(self, sync: dict):
+        self._clear()
+        grid = ctk.CTkFrame(self, fg_color="transparent")
+        grid.pack(fill="both", expand=True, padx=14, pady=14)
+        grid.grid_columnconfigure(1, weight=1)
+        grid.grid_rowconfigure(1, weight=1)
+
+        sidebar = ctk.CTkFrame(grid, width=230, fg_color=CARD, corner_radius=18, border_width=1, border_color="#263554")
+        sidebar.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 12))
+        sidebar.grid_propagate(False)
+
+        ctk.CTkLabel(sidebar, text="✦ net_error_bot", font=("Segoe UI Bold", 19), text_color=ACCENT).pack(pady=(22, 4))
+        ctk.CTkLabel(sidebar, text="v" + self.api.me().get("update", {}).get("current", "1.0.0"),
+                     font=("Consolas", 11), text_color=MUTED).pack(pady=(0, 22))
+
+        items = [
+            ("dashboard", "🏠  Дашборд"),
+            ("ai", "🤖  ИИ-ассистент"),
+            ("message", "✍️  ИИ-рассылка"),
+            ("users", "👑  Юзеры и права"),
+            ("bot", "🤖  TG-бот ( BotFather )"),
+            ("prompt", "📝  Промпт ИИ"),
+            ("update", "⬆️  Обновление"),
+        ]
+        for key, label in items:
+            b = ctk.CTkButton(sidebar, text=label, height=44, anchor="w", corner_radius=10,
+                              command=lambda k=key: self.show_tab(k))
+            style_button(b)
+            b.pack(fill="x", padx=14, pady=4)
+            self.nav_buttons[key] = b
+
+        ctk.CTkButton(sidebar, text="🔑  Сменить пароль", height=38, corner_radius=10,
+                      command=self.change_password_dialog).pack(fill="x", padx=14, pady=(14, 4))
+        ctk.CTkButton(sidebar, text="🌐  Веб-панель", height=40, corner_radius=10,
+                      command=lambda: webbrowser.open(self.api.server + "/")).pack(fill="x", padx=14, pady=(4, 4))
+        btn_out = ctk.CTkButton(sidebar, text="🚪  Выйти", height=38, corner_radius=10,
+                                command=self.do_logout)
+        style_button(btn_out, danger=True)
+        btn_out.pack(fill="x", padx=14, pady=(4, 18))
+
+        # Top bar
+        top = ctk.CTkFrame(grid, height=58, fg_color=CARD, corner_radius=16, border_width=1, border_color="#263554")
+        top.grid(row=0, column=1, sticky="ew", pady=(0, 12))
+        top.grid_propagate(False)
+        self.lbl_top = ctk.CTkLabel(top, text="", font=("Segoe UI Semibold", 14), text_color=TEXT)
+        self.lbl_top.pack(side="left", padx=20)
+        self.lbl_conn = ctk.CTkLabel(top, text="● подключено", font=("Segoe UI", 12), text_color=OK)
+        self.lbl_conn.pack(side="right", padx=20)
+
+        self.content = ctk.CTkFrame(grid, fg_color=CARD, corner_radius=18, border_width=1, border_color="#263554")
+        self.content.grid(row=1, column=1, sticky="nsew")
+
+        # Instant permission sync: founder changes take effect immediately
+        self.sync_state()
+        self.after(3000, self.poll_state)
+
+        self.show_tab("dashboard")
+        status = ("✅ data.db и sessions загружены с сервера" if sync.get("ok")
+                  else f"⚠️ Локальный кэш: {sync.get('error', 'не удалось загрузить')}")
+        if (self.api.user or {}).get("must_change_password"):
+            status = "⚠️ Первый вход: смени пароль кнопкой «🔑 Сменить пароль»"
+        self.toast(status, ACCENT if (self.api.user or {}).get("must_change_password") else OK)
+
+    def poll_state(self):
+        if not self.api.token:
+            return
+        st = self.api.state()
+        if not st.get("ok") or not st.get("enabled"):
+            self.toast("⛔ Доступ отозван основателем", BAD)
+            self.do_logout()
+            return
+        if st.get("permissions") != self.api.permissions:
+            self.api.permissions = st["permissions"]
+            self.toast("⚡ Права обновлены основателем — меню перестроено", ACCENT)
+            self._rebuild_nav_visibility()
+        self.after(3000, self.poll_state)
+
+    def sync_state(self):
+        me = self.api.me()
+        self.api.permissions = me.get("permissions", {})
+        u = self.api.user or me.get("user", {})
+        self.lbl_top.configure(
+            text=f"👤 {u.get('login','?')}  ·  {u.get('role','?').upper()}  ·  {self.api.hwid}"
+        )
+        self._rebuild_nav_visibility()
+
+    def _rebuild_nav_visibility(self):
+        perms = self.api.permissions
+        for key, btn in self.nav_buttons.items():
+            need = {"users": "users_manage", "bot": "bot_manage", "prompt": "prompt_edit"}.get(key)
+            if need:
+                btn.configure(state="normal" if perms.get(need) else "disabled")
+
+    def change_password_dialog(self):
+        d = ctk.CTkToplevel(self)
+        d.title("Смена пароля")
+        d.geometry("380x300")
+        d.configure(fg_color=BG)
+        ctk.CTkLabel(d, text="🔑 Смена пароля", font=("Segoe UI Bold", 18), text_color=ACCENT).pack(pady=(20, 10))
+        e_old = ctk.CTkEntry(d, placeholder_text="Старый пароль", show="•", height=40)
+        e_old.pack(fill="x", padx=26, pady=4)
+        e_new = ctk.CTkEntry(d, placeholder_text="Новый пароль (мин. 8 символов)", show="•", height=40)
+        e_new.pack(fill="x", padx=26, pady=4)
+        lbl = ctk.CTkLabel(d, text="", text_color=BAD)
+        lbl.pack()
+        def save():
+            r = self.api.change_password(e_old.get(), e_new.get())
+            if r.get("ok"):
+                self.toast("✅ Пароль изменён", OK)
+                d.destroy()
+            else:
+                lbl.configure(text=r.get("error", "Ошибка"))
+        b = ctk.CTkButton(d, text="Сохранить", height=40, command=save)
+        style_button(b, primary=True)
+        b.pack(fill="x", padx=26, pady=10)
+
+    def do_logout(self):
+        self.api.logout()
+        self.login_screen()
+
+    def toast(self, text: str, color: str = OK):
+        self.lbl_conn.configure(text=text[:90], text_color=color)
+
+    def show_tab(self, key: str):
+        self.current_tab = key
+        for k, b in self.nav_buttons.items():
+            style_button(b, primary=(k == key))
+        for w in self.content.winfo_children():
+            w.destroy()
+        getattr(self, "tab_" + key)()
+
+    # ------------------------------------------------------------------
+    # TABS
+    # ------------------------------------------------------------------
+    def tab_dashboard(self):
+        f = self.content
+        ctk.CTkLabel(f, text="Панель управления", font=("Segoe UI Bold", 24), text_color=TEXT).pack(anchor="w", padx=24, pady=(22, 6))
+        ctk.CTkLabel(f, text="Всё хранится на сервере · данные подтягиваются по HWID при входе",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=24)
+
+        cards = ctk.CTkFrame(f, fg_color="transparent")
+        cards.pack(fill="x", padx=24, pady=18)
+        for i, (title, val, col) in enumerate([("AI ПРОВАЙДЕР", "Cloudflare Workers AI", ACCENT),
+                                               ("АВТООБНОВЛЕНИЕ", "при каждом запуске", ACCENT2),
+                                               ("ЗАЩИТА", "HWID + HMAC + сервер", OK)]):
+            c = ctk.CTkFrame(cards, fg_color=CARD2, corner_radius=14, border_width=1, border_color="#2a3a5e")
+            c.grid(row=0, column=i, sticky="ew", padx=6, ipadx=14, ipady=16)
+            cards.grid_columnconfigure(i, weight=1)
+            ctk.CTkLabel(c, text=title, font=("Segoe UI", 10), text_color=MUTED).pack(anchor="w")
+            ctk.CTkLabel(c, text=val, font=("Segoe UI Semibold", 14), text_color=col).pack(anchor="w", pady=(4, 0))
+
+        ctk.CTkLabel(f, text="Быстрые действия", font=("Segoe UI Semibold", 16), text_color=TEXT).pack(anchor="w", padx=24, pady=(6, 10))
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", padx=24)
+        actions = [
+            ("🔄 Синхронизировать данные", lambda: self.run_bg(lambda: self.api.download_server_data(), "Синхронизация завершена")),
+            ("🛡 Проверить спам-блок", lambda: self.run_bg(lambda: self.api.run_action("check_spam"), "Проверка запущена")),
+            ("🔎 ИИ-поиск чатов", lambda: self.run_bg(lambda: self.api.run_action("find_chats"), "ИИ-поиск запущен")),
+            ("⬆️ Проверить обновление", lambda: self.show_tab("update")),
+        ]
+        for i, (label, cmd) in enumerate(actions):
+            b = ctk.CTkButton(row, text=label, height=44, corner_radius=10, command=cmd)
+            style_button(b, primary=(i == 0))
+            b.grid(row=i // 2, column=i % 2, sticky="ew", padx=6, pady=6)
+            row.grid_columnconfigure(i % 2, weight=1)
+
+        self.lbl_log = ctk.CTkTextbox(f, height=170, corner_radius=12, fg_color=BG, text_color=MUTED, font=("Consolas", 12))
+        self.lbl_log.pack(fill="both", expand=True, padx=24, pady=20)
+        self.lbl_log.insert("1.0", "Готово к работе.\n")
+
+    def run_bg(self, fn, ok_msg: str):
+        def work():
+            res = fn()
+            msg = ok_msg if (isinstance(res, dict) and res.get("ok", True)) else str(res.get("error", res))
+            self.after(0, lambda: (self.lbl_log.insert("end", f"• {msg}\n"), self.lbl_log.see("end"), self.toast(msg)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def tab_ai(self):
+        f = self.content
+        ctk.CTkLabel(f, text="🤖 ИИ-ассистент (Cloudflare)", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Любое действие можно откатить кнопкой ниже или командой «откати #ID»",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+
+        self.chat_box = ctk.CTkTextbox(f, corner_radius=14, fg_color=BG, text_color=TEXT, font=("Segoe UI", 13))
+        self.chat_box.pack(fill="both", expand=True, padx=22, pady=12)
+        self.chat_box.configure(state="disabled")
+
+        bar = ctk.CTkFrame(f, fg_color="transparent")
+        bar.pack(fill="x", padx=22, pady=(0, 10))
+        self.e_ai = ctk.CTkEntry(bar, placeholder_text="Напиши задачу ассистенту…", height=44, corner_radius=10)
+        self.e_ai.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.e_ai.bind("<Return>", lambda _: self.send_ai())
+        b = ctk.CTkButton(bar, text="Отправить", width=120, height=44, corner_radius=10, command=self.send_ai)
+        style_button(b, primary=True)
+        b.pack(side="left", padx=4)
+        b2 = ctk.CTkButton(bar, text="↩ Откатить", width=120, height=44, corner_radius=10,
+                           command=lambda: self.run_bg(self.api.undo, "Последнее действие откачено"))
+        style_button(b2, danger=True)
+        b2.pack(side="left")
+
+        hist = ctk.CTkFrame(f, fg_color="transparent")
+        hist.pack(fill="x", padx=22, pady=(0, 14))
+        ctk.CTkButton(hist, text="📜 Показать историю действий с откатом", height=34,
+                      command=self.show_actions_window).pack(side="left")
+
+    def _append_chat(self, who: str, text: str):
+        self.chat_box.configure(state="normal")
+        self.chat_box.insert("end", f"{who}: {text}\n\n")
+        self.chat_box.see("end")
+        self.chat_box.configure(state="disabled")
+
+    def send_ai(self):
+        text = self.e_ai.get().strip()
+        if not text:
+            return
+        self.e_ai.delete(0, "end")
+        self._append_chat("Ты", text)
+        self.hist.append({"role": "user", "content": text})
+
+        def work():
+            res = self.api.ai_chat(text, self.hist[-8:])
+            reply = res.get("reply") or res.get("error") or "…"
+            self.hist.append({"role": "assistant", "content": reply})
+            self.after(0, lambda: self._append_chat("Ассистент", reply))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_actions_window(self):
+        d = ctk.CTkToplevel(self)
+        d.title("История действий ИИ · откат")
+        d.geometry("680x480")
+        d.configure(fg_color=BG)
+        box = ctk.CTkScrollableFrame(d, fg_color=CARD)
+        box.pack(fill="both", expand=True, padx=14, pady=14)
+        res = self.api.actions()
+        for a in res.get("actions", []):
+            row = ctk.CTkFrame(box, fg_color=CARD2, corner_radius=8)
+            row.pack(fill="x", pady=4)
+            ctk.CTkLabel(row, text=f"#{a['id']}  {a['action_type']}: {a['description'][:70]}",
+                         font=("Consolas", 11), text_color=MUTED).pack(side="left", padx=10, pady=8)
+            if not a["undone"]:
+                b = ctk.CTkButton(row, text="↩ откатить", width=100, height=28,
+                                  command=lambda aid=a["id"], win=d: (self.api.undo(aid), win.destroy(), self.show_actions_window()))
+                style_button(b, danger=True)
+                b.pack(side="right", padx=8)
+            else:
+                ctk.CTkLabel(row, text="откачено", text_color=MUTED).pack(side="right", padx=10)
+
+    def tab_message(self):
+        f = self.content
+        ctk.CTkLabel(f, text="✍️ ИИ-генератор текста рассылки", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Смысл + читаемая маскировка (транслит / латиница / греческие гомоглифы)",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+
+        self.e_base = ctk.CTkTextbox(f, height=90, corner_radius=12, fg_color=BG, text_color=TEXT)
+        self.e_base.pack(fill="x", padx=22, pady=12)
+        opts = ctk.CTkFrame(f, fg_color="transparent")
+        opts.pack(fill="x", padx=22)
+        self.cb_alpha = ctk.CTkOptionMenu(opts, values=["mixed", "latin", "greek", "soft"], width=140)
+        self.cb_alpha.set("mixed")
+        self.cb_alpha.pack(side="left", padx=4)
+        self.cb_count = ctk.CTkOptionMenu(opts, values=["1", "2", "3", "4", "5"], width=80)
+        self.cb_count.set("3")
+        self.cb_count.pack(side="left", padx=4)
+        self.sl_intensity = ctk.CTkSlider(opts, from_=0.1, to=0.6, number_of_steps=10, width=160)
+        self.sl_intensity.set(0.35)
+        self.sl_intensity.pack(side="left", padx=12)
+        b = ctk.CTkButton(opts, text="✨ Сгенерировать", height=38, corner_radius=10, command=self.gen_message)
+        style_button(b, primary=True)
+        b.pack(side="right")
+
+        self.txt_variants = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=OK, font=("Segoe UI", 14))
+        self.txt_variants.pack(fill="both", expand=True, padx=22, pady=14)
+
+    def gen_message(self):
+        base = self.e_base.get("1.0", "end").strip()
+        if not base:
+            return
+        def work():
+            res = self.api.ai_message(base, int(self.cb_count.get()), "дружелюбно",
+                                      self.cb_alpha.get(), float(self.sl_intensity.get()))
+            out = "\n\n──────────\n\n".join(res.get("variants", [])) or res.get("error", "Ошибка")
+            self.after(0, lambda: self.txt_variants.delete("1.0", "end") or self.txt_variants.insert("1.0", out))
+        threading.Thread(target=work, daemon=True).start()
+
+    def tab_users(self):
+        f = self.content
+        ctk.CTkLabel(f, text="👑 Пользователи и права", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Отключил право → у пользователя оно пропадает сразу, без перезапуска",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+        box = ctk.CTkScrollableFrame(f, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=22, pady=12)
+        res = self.api.users()
+        features = res.get("features", [])
+        for u in res.get("users", []):
+            card = ctk.CTkFrame(box, fg_color=CARD2, corner_radius=12, border_width=1, border_color="#2a3a5e")
+            card.pack(fill="x", pady=6)
+            head = ctk.CTkFrame(card, fg_color="transparent")
+            head.pack(fill="x", padx=12, pady=(8, 0))
+            ctk.CTkLabel(head, text=f"{u['login']}  [{u['role']}]  {'✅' if u['enabled'] else '⛔'}   HWID: {u['hwid'] or '—'}",
+                         font=("Segoe UI Semibold", 13), text_color=TEXT).pack(side="left")
+            if u["role"] != "founder":
+                b = ctk.CTkButton(head, text="Выключить" if u["enabled"] else "Включить", width=110, height=30,
+                                  command=lambda uid=u["id"], en=not u["enabled"]: (self.api.update_user(uid, enabled=en), self.show_tab("users")))
+                style_button(b, danger=u["enabled"])
+                b.pack(side="right")
+            g = ctk.CTkFrame(card, fg_color="transparent")
+            g.pack(fill="x", padx=12, pady=8)
+            for i, feat in enumerate(features):
+                v = ctk.BooleanVar(value=bool(u["permissions"].get(feat)))
+                cb = ctk.CTkCheckBox(g, text=feat, variable=v, height=24,
+                                     command=lambda uid=u["id"], ft=feat, var=v: self.api.set_permission(uid, ft, var.get()))
+                cb.grid(row=i // 5, column=i % 5, sticky="w", padx=6, pady=2)
+
+    def tab_bot(self):
+        f = self.content
+        ctk.CTkLabel(f, text="🤖 Управление Telegram-ботом (только основатель)",
+                     font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Если бота заблокируют, сервер через добавленный аккаунт сам создаст нового через @BotFather",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+        self.txt_bot = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Consolas", 12))
+        self.txt_bot.pack(fill="both", expand=True, padx=22, pady=14)
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(0, 18))
+        b1 = ctk.CTkButton(row, text="➕ Создать нового через BotFather", height=42, corner_radius=10,
+                           command=self.create_bot)
+        style_button(b1, primary=True)
+        b1.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b2 = ctk.CTkButton(row, text="♻️ Автозамена: переключить", height=42, corner_radius=10,
+                           command=self.toggle_auto_bot)
+        style_button(b2)
+        b2.pack(side="left", fill="x", expand=True)
+        self.refresh_bot_status()
+
+    def refresh_bot_status(self):
+        def work():
+            st = self.api.bot_status()
+            txt = (f"Токен: {st.get('token_masked') or 'не задан'}\n"
+                   f"Бот: {st.get('username') or '—'}\n"
+                   f"Здоровье: {'✅ жив' if st.get('health', {}).get('ok') else '⛔ ' + str(st.get('health', {}).get('error', '—'))}\n"
+                   f"Автозамена при блоке: {'ВКЛ' if st.get('auto_replace') else 'ВЫКЛ'}\n"
+                   f"Последняя ошибка: {st.get('last_error') or '—'}")
+            self.after(0, lambda: (self.txt_bot.delete("1.0", "end"), self.txt_bot.insert("1.0", txt)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def create_bot(self):
+        self.txt_bot.insert("end", "\n⏳ Запрашиваю нового бота у @BotFather…")
+        def work():
+            res = self.api.bot_create()
+            self.after(0, lambda: self.refresh_bot_status())
+            self.after(0, lambda: self.toast(res.get("reply") or res.get("error", ""), OK if res.get("ok") else BAD))
+        threading.Thread(target=work, daemon=True).start()
+
+    def toggle_auto_bot(self):
+        def work():
+            st = self.api.bot_status()
+            res = self.api.bot_auto_replace(not st.get("auto_replace", True))
+            self.after(0, lambda: self.refresh_bot_status())
+            self.after(0, lambda: self.toast(res.get("reply") or res.get("error", "")))
+        threading.Thread(target=work, daemon=True).start()
+
+    def tab_prompt(self):
+        f = self.content
+        ctk.CTkLabel(f, text="📝 Системный промпт ИИ (Cloudflare)", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Хранится на сервере · сразу применяется в exe, Telegram-боте и веб-панели · изменение откатывается",
+                     font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+        res = self.api.get_prompt()
+        self.txt_prompt = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Consolas", 12))
+        self.txt_prompt.pack(fill="both", expand=True, padx=22, pady=14)
+        self.txt_prompt.insert("1.0", res.get("prompt", ""))
+        b = ctk.CTkButton(f, text="💾 Сохранить промпт (с откатом)", height=42, corner_radius=10,
+                          command=self.save_prompt)
+        style_button(b, primary=True)
+        b.pack(fill="x", padx=22, pady=(0, 18))
+
+    def save_prompt(self):
+        res = self.api.set_prompt(self.txt_prompt.get("1.0", "end").strip())
+        self.toast(res.get("reply") or res.get("error", ""), OK if res.get("ok") else BAD)
+
+    def tab_update(self):
+        f = self.content
+        ctk.CTkLabel(f, text="⬆️ Автообновление", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        self.txt_upd = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 13))
+        self.txt_upd.pack(fill="both", expand=True, padx=22, pady=14)
+        b = ctk.CTkButton(f, text="🔄 Проверить сейчас", height=42, corner_radius=10, command=self.check_upd)
+        style_button(b, primary=True)
+        b.pack(fill="x", padx=22, pady=(0, 18))
+        self.check_upd()
+
+    def check_upd(self):
+        def work():
+            info = self.api.check_update()
+            txt = (f"Текущая версия: {info.get('current')}\nПоследняя: {info.get('latest')}\n"
+                   f"Статус: {'⬇️ Доступно обновление' if info.get('update_available') else '✅ Актуально'}\n\n"
+                   f"Скачать .exe: {info.get('exe_url') or 'релиз ещё не опубликован'}\n\n{info.get('notes','')[:800]}")
+            self.after(0, lambda: (self.txt_upd.delete("1.0", "end"), self.txt_upd.insert("1.0", txt)))
+            if info.get("exe_url"):
+                self.after(0, lambda: webbrowser.open(info["exe_url"]))
+        threading.Thread(target=work, daemon=True).start()
+
+
+if __name__ == "__main__":
+    App().mainloop()
