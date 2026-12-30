@@ -35,24 +35,25 @@ jobs:
         continue-on-error: true
         run: |
           pyarmor gen -O obfuscated -r core client
-          mkdir build_src
-          xcopy /E /I /Y obfuscated\core build_src\core
-          xcopy /E /I /Y obfuscated\client build_src\client
+          xcopy /E /I /Y obfuscated build_src
           copy VERSION build_src\VERSION
 
       - name: Build EXE (obfuscated)
+        id: build_obf
         if: steps.obf.outcome == 'success'
         env:
           PYTHONPATH: ${{ github.workspace }}\build_src
         run: |
           pyinstaller --noconfirm --onefile --windowed --clean ^
             --name net_error_bot ^
+            --paths build_src ^
             --add-data "VERSION;." ^
             --hidden-import customtkinter ^
             build_src/client/desktop.py
 
       - name: Build EXE (fallback, unobfuscated)
-        if: steps.obf.outcome != 'success'
+        id: build_fallback
+        if: failure() || steps.obf.outcome != 'success'
         run: |
           pyinstaller --noconfirm --onefile --windowed --clean ^
             --name net_error_bot ^
@@ -61,6 +62,7 @@ jobs:
             client/desktop.py
 
       - name: Publish GitHub Release
+        if: steps.build_obf.outcome == 'success' || steps.build_fallback.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0
