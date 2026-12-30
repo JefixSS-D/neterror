@@ -6,8 +6,13 @@ on login it pulls data.db + sessions into a temporary cache and removes them on 
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import webbrowser
+from pathlib import Path
+
+if __package__ in (None, ""):  # launched as a loose script (not via main_desktop.py)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 try:
     import customtkinter as ctk

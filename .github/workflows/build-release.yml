@@ -24,27 +24,24 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-client.txt
 
-      - name: Build EXE (PyArmor obfuscated)
-        id: build_obf
-        run: |
-          pyarmor gen --pack FC -r client/desktop.py
-          if (Test-Path dist\desktop.exe) { Move-Item -Force dist\desktop.exe dist\net_error_bot.exe }
-
-      - name: Build EXE (PyInstaller fallback)
-        id: build_fallback
-        if: failure()
-        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --hidden-import customtkinter --hidden-import uvicorn.logging --hidden-import uvicorn.loops.auto --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.protocols.websockets.auto --hidden-import uvicorn.lifespan.on client/desktop.py
+      # Entry point MUST be the root-level main_desktop.py (not client/desktop.py),
+      # otherwise PyInstaller cannot resolve/bundle the client.* and core.* packages
+      # and the exe crashes on launch with "No module named 'client'".
+      - name: Build EXE (PyInstaller)
+        id: build
+        run: pyinstaller --noconfirm --onefile --windowed --clean --name net_error_bot --paths . --add-data "templates;templates" --add-data "static;static" --add-data "VERSION;." --collect-all customtkinter --collect-submodules uvicorn --hidden-import client --hidden-import client.api --hidden-import client.desktop --hidden-import client.local_server --hidden-import client.server_url --hidden-import core.api --hidden-import multipart main_desktop.py
 
       - name: Publish GitHub Release
-        if: always() && (steps.build_obf.outcome == 'success' || steps.build_fallback.outcome == 'success')
+        if: steps.build.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: net_error_bot v1.0.0
+          tag_name: v1.0.1
+          name: net_error_bot v1.0.1
           make_latest: true
           files: dist/net_error_bot.exe
           body: |
-            net_error_bot v1.0.0 — всё в одном .exe (без VPS и без домена)
+            net_error_bot v1.0.1 — всё в одном .exe (без VPS и без домена)
+            ИСПРАВЛЕНО: v1.0.0 падал при запуске с "No module named 'client'" — перекачайте этот файл.
             - При запуске сам поднимает сервер, веб-панель, Telegram-бота и Cloudflare ИИ
             - data.db / sessions / ключи хранятся в скрытой папке AppData, не рядом с exe
             - Кнопка «Бесплатный HTTPS-домен» включает Cloudflare Quick Tunnel на время работы
