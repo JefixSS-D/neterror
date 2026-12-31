@@ -105,6 +105,12 @@ async def init_db():
             error TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS warmup_screens (
+            account_id INTEGER PRIMARY KEY,
+            state TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         """)
         cur = await db.execute("PRAGMA table_info(accounts)")
         cols = {r[1] for r in await cur.fetchall()}
@@ -411,6 +417,38 @@ async def log_warmup(account_id, action, target, status, error=None):
         VALUES (?, ?, ?, ?, ?)
         """, (account_id, action, target, status, error))
         await db.commit()
+
+async def save_warmup_screen(account_id, state: dict):
+    """Persist the GUI phone screen-state for an account (last real chat survives restarts)."""
+    import json
+
+    payload = json.dumps(state or {}, ensure_ascii=False)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        INSERT INTO warmup_screens (account_id, state, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(account_id) DO UPDATE SET state=excluded.state, updated_at=CURRENT_TIMESTAMP
+        """, (int(account_id), payload))
+        await db.commit()
+
+
+async def load_warmup_screens() -> dict:
+    """{account_id: screen_state_dict} for every account that has one stored."""
+    import json
+
+    out = {}
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cur = await db.execute("SELECT account_id, state FROM warmup_screens")
+            for aid, state in await cur.fetchall():
+                try:
+                    out[int(aid)] = json.loads(state or "{}")
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return out
+
 
 async def get_warmup_logs(account_id=None, limit=500):
     async with aiosqlite.connect(DB_PATH) as db:

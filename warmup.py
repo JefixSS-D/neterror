@@ -3,6 +3,7 @@ import random
 import os
 from pathlib import Path
 import httpx
+import json
 from datetime import datetime, date, timedelta
 from telethon import TelegramClient, functions
 from telethon.tl.functions.channels import JoinChannelRequest, GetParticipantRequest
@@ -27,7 +28,7 @@ from telethon.tl.types import (
 )
 from telethon.errors import UserNotParticipantError, FloodWaitError, ChatWriteForbiddenError
 import database as db
-from core.paths import MEDIA_DIR, resolve_session_path
+from core.paths import DATA_DIR, MEDIA_DIR, resolve_session_path
 
 # ===== СПИСКИ ДЛЯ ПРОГРЕВА =====
 
@@ -186,6 +187,7 @@ async def action_subscribe_random(client, account_id):
         try:
             await client(GetParticipantRequest(channel=entity, participant="me"))
             await db.log_warmup(account_id, "subscribe", f"@{ch}", "ok")
+            await screen_open_chat(client, account_id, entity)
             print(f"[warmup] подписка @{ch} ✅")
             return True
         except UserNotParticipantError:
@@ -193,10 +195,12 @@ async def action_subscribe_random(client, account_id):
             return False
     except FloodWaitError as e:
         await db.log_warmup(account_id, "subscribe", f"@{ch}", "error", f"FloodWait {e.seconds}s")
+        await screen_wait(account_id, e.seconds)
         return False
     except Exception as e:
         if _dead_entity(e):
             await db.log_warmup(account_id, "subscribe", f"@{ch}", "skip", "канал не найден (мёртвый из списка)")
+            await screen_error(account_id, "Канал не найден")
         else:
             await db.log_warmup(account_id, "subscribe", f"@{ch}", "error", str(e))
         return False
@@ -209,11 +213,13 @@ async def action_join_chat(client, account_id):
         entity = await client.get_entity(chat)
         await client(JoinChannelRequest(entity))
         await db.log_warmup(account_id, "join_chat", f"@{chat}", "ok")
+        await screen_open_chat(client, account_id, entity)
         print(f"[warmup] чат @{chat} ✅")
         return True
     except Exception as e:
         if _dead_entity(e):
             await db.log_warmup(account_id, "join_chat", f"@{chat}", "skip", "чат не найден (мёртвый из списка)")
+            await screen_error(account_id, "Чат не найден")
         else:
             await db.log_warmup(account_id, "join_chat", f"@{chat}", "error", str(e))
         return False
@@ -237,11 +243,13 @@ async def action_read(client, account_id):
                 await client.send_read_acknowledge(entity, msgs[0].id)
             except Exception:
                 pass
+        await screen_open_chat(client, account_id, entity, phase="reading", msgs=msgs)
         await db.log_warmup(account_id, "read", f"@{ch}", "ok")
         return True
     except Exception as e:
         if _dead_entity(e):
             await db.log_warmup(account_id, "read", f"@{ch}", "skip", "канал не найден (мёртвый из списка)")
+            await screen_error(account_id, "Канал не найден")
         else:
             await db.log_warmup(account_id, "read", f"@{ch}", "error", str(e))
         return False
@@ -254,6 +262,7 @@ async def action_react(client, account_id):
     ch = random.choice(ALL_CHANNELS)
     try:
         entity = await client.get_entity(ch)
+        await screen_open_chat(client, account_id, entity)
         async for msg in client.iter_messages(entity, limit=5):
             if msg.id:
                 candidates = [random.choice(REACTIONS), "👍", "❤️", "🔥"]
@@ -268,6 +277,7 @@ async def action_react(client, account_id):
                             peer=entity, msg_id=msg.id,
                             reaction=[ReactionEmoji(emoticon=emoji)]))
                         await db.log_warmup(account_id, "react", f"@{ch}", "ok")
+                        await screen_reaction(account_id, msg.id, emoji)
                         print(f"[warmup] реакция {emoji} в @{ch}")
                         return True
                     except Exception as e:
@@ -279,6 +289,7 @@ async def action_react(client, account_id):
     except Exception as e:
         if _dead_entity(e):
             await db.log_warmup(account_id, "react", f"@{ch}", "skip", "канал не найден (мёртвый из списка)")
+            await screen_error(account_id, "Канал не найден")
         else:
             await db.log_warmup(account_id, "react", f"@{ch}", "error", str(e))
         return False
@@ -289,6 +300,7 @@ async def action_view_profile(client, account_id):
     chat = random.choice(ALL_CHATS)
     try:
         entity = await client.get_entity(chat)
+        await screen_open_chat(client, account_id, entity)
         users = []
         async for user in client.iter_participants(entity, limit=20):
             if user.username and not user.bot:
@@ -297,12 +309,17 @@ async def action_view_profile(client, account_id):
             return False
         target = random.choice(users)
         await client(GetFullUserRequest(target))
+        await screen_set(account_id, phase="profile", profile={
+            "id": int(getattr(target, "id", 0) or 0), "name": _entity_title(target),
+            "username": f"@{target.username}" if getattr(target, "username", None) else "",
+            "photo": await _avatar_file(client, target)})
         await db.log_warmup(account_id, "view_profile", f"@{target.username}", "ok")
         print(f"[warmup] профиль @{target.username}")
         return True
     except Exception as e:
         if _dead_entity(e):
             await db.log_warmup(account_id, "view_profile", "—", "skip", "чат не найден (мёртвый из списка)")
+            await screen_error(account_id, "Чат не найден")
         else:
             await db.log_warmup(account_id, "view_profile", "—", "error", str(e))
         return False
@@ -312,7 +329,16 @@ async def action_saved_msg(client, account_id, texts=None):
     """Сообщение в «Избранное» (ИИ-тексты, если собраны; иначе шаблоны)"""
     try:
         text = random.choice(texts) if texts else random.choice(SAVED_TEXTS)
-        await client.send_message("me", text)
+        try:
+            _me = await client.get_entity("me")
+        except Exception:
+            _me = None
+        if _me is not None:
+            await screen_open_chat(client, account_id, _me, title_override="Избранное")
+        await screen_typing(account_id, text)
+        await asyncio.sleep(1.5)
+        _sent = await client.send_message("me", text)
+        await screen_sent(account_id, getattr(_sent, "id", 0), text)
         await db.log_warmup(account_id, "saved_msg", "me", "ok")
         print(f"[warmup] избранное: {text}")
         return True
@@ -326,22 +352,27 @@ async def action_chat_msg(client, account_id, texts=None):
     chat = random.choice(ALL_CHATS)
     try:
         entity = await client.get_entity(chat)
+        await screen_open_chat(client, account_id, entity)
         text = random.choice(texts) if texts else random.choice(CHAT_TEXTS)
+        await screen_typing(account_id, text)
         try:
             async with client.action(entity, "typing"):
                 await asyncio.sleep(random.randint(2, 5))
         except Exception:
             pass
-        await client.send_message(entity, text)
+        _sent = await client.send_message(entity, text)
+        await screen_sent(account_id, getattr(_sent, "id", 0), text)
         await db.log_warmup(account_id, "chat_msg", f"@{chat}", "ok")
         print(f"[warmup] сообщение в @{chat}: {text}")
         return True
     except ChatWriteForbiddenError:
         await db.log_warmup(account_id, "chat_msg", f"@{chat}", "skip", "нет прав писать — только чтение")
+        await screen_error(account_id, "Нет прав писать в этот чат")
         return False
     except Exception as e:
         if _dead_entity(e):
             await db.log_warmup(account_id, "chat_msg", f"@{chat}", "skip", "чат не найден (мёртвый из списка)")
+            await screen_error(account_id, "Чат не найден")
         else:
             await db.log_warmup(account_id, "chat_msg", f"@{chat}", "error", str(e))
         return False
@@ -450,18 +481,30 @@ async def action_inter_account(client, account_id, api_id, api_hash, me=None):
         t1 = random.choice(texts)
         t2 = random.choice([t for t in texts if t != t1] or texts)
         try:
+            await screen_open_chat(client, account_id, peer_me)
+        except Exception:
+            pass
+        try:
+            await screen_open_chat(peer_client, peer_id, me)
+        except Exception:
+            pass
+        await screen_typing(account_id, t1)
+        try:
             async with client.action(peer_me, "typing"):
                 await asyncio.sleep(random.randint(2, 5))
         except Exception:
             pass
-        await client.send_message(peer_me, t1)
+        _s1 = await client.send_message(peer_me, t1)
+        await screen_sent(account_id, getattr(_s1, "id", 0), t1)
         await asyncio.sleep(random.randint(5, 15))
+        await screen_typing(peer_id, t2)
         try:
             async with peer_client.action(me, "typing"):
                 await asyncio.sleep(random.randint(2, 5))
         except Exception:
             pass
-        await peer_client.send_message(me, t2)
+        _s2 = await peer_client.send_message(me, t2)
+        await screen_sent(peer_id, getattr(_s2, "id", 0), t2)
         await asyncio.sleep(random.randint(3, 8))
         try:
             await client.send_read_acknowledge(peer_me)
@@ -558,6 +601,218 @@ async def setup_profile(client, account_id):
 
 
 # ===== ГЛАВНАЯ ФУНКЦИЯ =====
+
+
+# ===== ЭКРАН ТЕЛЕФОНА ДЛЯ GUI (наблюдатель: только публикует состояние, действия не меняет) =====
+
+_SCREEN_CACHE_DIR = Path(DATA_DIR) / "cache" / "warm_phone"
+_SCREENS: dict = {}
+_SCREENS_LOCK = asyncio.Lock()
+
+
+def _screen_now_hm():
+    return datetime.now().strftime("%H:%M")
+
+
+def _entity_title(entity):
+    t = getattr(entity, "title", None) or ""
+    if t:
+        return t
+    parts = [getattr(entity, "first_name", "") or "", getattr(entity, "last_name", "") or ""]
+    name = " ".join(x for x in parts if x).strip()
+    if name:
+        return name
+    uname = getattr(entity, "username", None)
+    return f"@{uname}" if uname else "Telegram"
+
+
+def _entity_subtitle(entity):
+    status = getattr(entity, "status", None)
+    if status is not None:
+        if type(status).__name__ == "UserStatusOnline":
+            return "в сети"
+        was = getattr(status, "was_online", None)
+        if was is not None:
+            try:
+                return "был(а) " + was.strftime("%H:%M")
+            except Exception:
+                pass
+        return ""
+    n = getattr(entity, "subscribers_count", None) or getattr(entity, "participants_count", None)
+    if n:
+        try:
+            n = int(n)
+        except Exception:
+            return ""
+        return f"{n} участников" if getattr(entity, "megagroup", False) else f"{n} подписчиков"
+    return ""
+
+
+async def _avatar_file(client, entity):
+    eid = getattr(entity, "id", None)
+    if not eid:
+        return ""
+    rel = f"avatars/{int(eid)}.jpg"
+    path = _SCREEN_CACHE_DIR / rel
+    if path.exists():
+        return rel
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if await client.download_profile_photo(entity, file=str(path)):
+            return rel
+    except Exception:
+        pass
+    return ""
+
+
+async def _photo_file(client, entity_id, msg):
+    if not getattr(msg, "photo", None):
+        return ""
+    rel = f"photos/{int(entity_id or 0)}_{int(getattr(msg, 'id', 0) or 0)}.jpg"
+    path = _SCREEN_CACHE_DIR / rel
+    if path.exists():
+        return rel
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if await client.download_media(msg, file=str(path)):
+            return rel
+    except Exception:
+        pass
+    return ""
+
+
+def _msg_to_dict(msg, photo_name=""):
+    out = bool(getattr(msg, "out", False))
+    d = {"id": int(getattr(msg, "id", 0) or 0), "out": out,
+         "text": getattr(msg, "message", "") or "", "photo": photo_name,
+         "reactions": [], "ticks": 1 if out else 0, "time": "", "date": ""}
+    dt = getattr(msg, "date", None)
+    if dt is not None:
+        try:
+            d["time"] = dt.strftime("%H:%M")
+            d["date"] = dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    try:
+        mr = getattr(msg, "reactions", None)
+        for r in (getattr(mr, "results", []) if mr else []):
+            emo = getattr(getattr(r, "reaction", None), "emoticon", "") or ""
+            if emo:
+                d["reactions"].append({"emoji": emo, "count": int(getattr(r, "count", 1) or 1),
+                                        "me": getattr(r, "chosen_order", None) is not None})
+    except Exception:
+        pass
+    return d
+
+
+async def _persist_screen(account_id):
+    st = _SCREENS.get(int(account_id))
+    if st is None:
+        return
+    try:
+        await db.save_warmup_screen(int(account_id), st)
+    except Exception:
+        pass
+
+
+async def screen_set(account_id, **kw):
+    """Merge fields into the account screen-state and persist it for the GUI."""
+    aid = int(account_id)
+    async with _SCREENS_LOCK:
+        st = _SCREENS.get(aid)
+        if st is None:
+            st = {"kind": "chat", "phase": "idle", "chat": None, "messages": [],
+                  "typing_text": "", "error": "", "wait_seconds": 0, "profile": None, "updated": 0}
+            _SCREENS[aid] = st
+        st.update(kw)
+        st["updated"] = int(datetime.now().timestamp())
+    await _persist_screen(aid)
+    return _SCREENS.get(aid)
+
+
+async def screen_open_chat(client, account_id, entity, phase="idle", msgs=None, title_override=None):
+    """Refresh the phone screen for `entity`: header + last 15 real messages.
+
+    Uses get_messages only — rendering must never send read acknowledgements.
+    """
+    try:
+        if msgs is None:
+            try:
+                msgs = await client.get_messages(entity, limit=15)
+            except Exception:
+                msgs = []
+        msgs = list(reversed(list(msgs or [])))
+        out_msgs = []
+        photos_left = 6
+        for m in msgs:
+            photo = ""
+            if getattr(m, "photo", None) and photos_left > 0:
+                photo = await _photo_file(client, getattr(entity, "id", 0), m)
+                if photo:
+                    photos_left -= 1
+            out_msgs.append(_msg_to_dict(m, photo))
+        chat = {"id": int(getattr(entity, "id", 0) or 0),
+                "title": title_override or _entity_title(entity),
+                "subtitle": "" if title_override else _entity_subtitle(entity),
+                "photo": await _avatar_file(client, entity)}
+        await screen_set(account_id, kind="chat", phase=phase, chat=chat,
+                         messages=out_msgs, typing_text="", error="")
+        return chat
+    except Exception:
+        return None
+
+
+async def screen_typing(account_id, text):
+    await screen_set(account_id, phase="typing", typing_text=text or "")
+
+
+async def screen_sent(account_id, msg_id, text):
+    """Append our just-sent message (real id/time from the send result) to the screen."""
+    aid = int(account_id)
+    async with _SCREENS_LOCK:
+        st = _SCREENS.get(aid)
+        if st is None:
+            return
+        st.setdefault("messages", []).append(
+            {"id": int(msg_id or 0), "out": True, "text": text or "", "photo": "",
+             "reactions": [], "ticks": 1, "time": _screen_now_hm(),
+             "date": datetime.now().strftime("%Y-%m-%d")})
+        st["messages"] = st["messages"][-30:]
+        st["phase"] = "idle"
+        st["typing_text"] = ""
+        st["updated"] = int(datetime.now().timestamp())
+    await _persist_screen(aid)
+
+
+async def screen_reaction(account_id, msg_id, emoji):
+    """Attach a reaction to a message — only after SendReactionRequest succeeded."""
+    aid = int(account_id)
+    async with _SCREENS_LOCK:
+        st = _SCREENS.get(aid)
+        if st is None:
+            return
+        for m in st.get("messages", []):
+            if int(m.get("id") or 0) == int(msg_id or 0):
+                m["reactions"] = [r for r in m.get("reactions", []) if r.get("emoji") != emoji]
+                m["reactions"].append({"emoji": emoji, "count": 1, "me": True})
+                break
+        st["phase"] = "idle"
+        st["updated"] = int(datetime.now().timestamp())
+    await _persist_screen(aid)
+
+
+async def screen_error(account_id, text_ru):
+    await screen_set(account_id, phase="error", error=text_ru or "Ошибка", typing_text="")
+
+
+async def screen_wait(account_id, seconds):
+    await screen_set(account_id, phase="waiting", wait_seconds=int(seconds or 0), typing_text="")
+
+
+def screens_snapshot():
+    """In-memory screen states {account_id: state} (API merges these over the DB copies)."""
+    return {int(k): dict(v) for k, v in _SCREENS.items()}
+
 
 async def warmup_account(account_id):
     """Run today's warmup plan for one account. Returns a result dict,
@@ -708,6 +963,7 @@ async def warmup_account(account_id):
             except FloodWaitError as e:
                 wait_s = min(int(getattr(e, "seconds", 60) or 60), 900)
                 await db.log_warmup(account_id, "floodwait", action_name, "error", f"{wait_s}s")
+                await screen_wait(account_id, wait_s)
                 print(f"[warmup] FloodWait {wait_s}s на {action_name}, жду…")
                 await asyncio.sleep(wait_s + random.randint(5, 30))
             except Exception as e:

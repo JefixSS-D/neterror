@@ -729,7 +729,19 @@ async def api_warmup_status(request: Request):
     phones = {a["id"]: a["phone"] for a in accounts}
     for lg in logs:
         lg["phone"] = phones.get(lg["account_id"], "?")
-    return {"ok": True, "accounts": accounts, "logs": logs}
+    screens = {}
+    try:
+        import database as _dbmod
+
+        screens = {str(k): v for k, v in (await _dbmod.load_warmup_screens()).items()}
+    except Exception:
+        screens = {}
+    try:
+        for _aid, _st in _w.screens_snapshot().items():
+            screens[str(_aid)] = _st
+    except Exception:
+        pass
+    return {"ok": True, "accounts": accounts, "logs": logs, "screens": screens}
 
 
 @app.post("/api/warmup/start")

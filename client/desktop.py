@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 import webbrowser
+import tkinter as tk
+from tkinter import font as tkfont
 from pathlib import Path
 
 if __package__ in (None, ""):  # launched as a loose script (not via main_desktop.py)
@@ -236,6 +238,744 @@ def _format_elapsed(total_seconds: int) -> str:
         parts.append(f"{minutes} {_plural(minutes, ('минута', 'минуты', 'минут'))}")
     parts.append(f"{seconds} {_plural(seconds, ('секунда', 'секунды', 'секунд'))}")
     return " ".join(parts)
+
+
+# ===== Живой телефон на одном tk.Canvas: экран чата, анимации, демо (шаг 1) =====
+_TG_BG = "#0e1621"
+_TG_HEADER = "#17212b"
+_TG_IN = "#182533"
+_TG_OUT = "#2b5278"
+_TG_MUTED = "#7f91a4"
+_TG_TIME = "#9db3c8"
+_TG_ACCENT = "#2aabee"
+_TG_PILL = "#1c2937"
+_RU_MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+_AVATAR_COLORS = ["#e17076", "#e5a93d", "#8e81cb", "#64b35c", "#2aabee", "#d672c8", "#5ca9e6", "#e67e22"]
+
+
+def _tg_date_label(date_str):
+    try:
+        from datetime import date as _d, timedelta
+
+        parts = str(date_str)[:10].split("-")
+        dt = _d(int(parts[0]), int(parts[1]), int(parts[2]))
+        today = _d.today()
+        if dt == today:
+            return "Сегодня"
+        if dt == today - timedelta(days=1):
+            return "Вчера"
+        return f"{dt.day} {_RU_MONTHS[dt.month - 1]}"
+    except Exception:
+        return str(date_str or "")
+
+
+def _is_emoji_char(ch):
+    o = ord(ch)
+    return (0x1F000 <= o <= 0x1FAFF or 0x2600 <= o <= 0x27BF or 0x2300 <= o <= 0x23FF
+            or 0x2B00 <= o <= 0x2BFF or 0x2194 <= o <= 0x21AA
+            or o in (0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D))
+
+
+def _emoji_runs(text):
+    """Split into (chunk, is_emoji) runs, merging emoji clusters (ZWJ/VS16/tones/keycaps)."""
+    s = str(text or "")
+    runs = []
+    buf = ""
+    buf_e = None
+
+    def flush():
+        nonlocal buf, buf_e
+        if buf:
+            runs.append((buf, bool(buf_e)))
+        buf = ""
+        buf_e = None
+
+    for ch in s:
+        o = ord(ch)
+        is_e = _is_emoji_char(ch)
+        cont = bool(buf_e) and (o in (0xFE0F, 0x200D, 0x20E3) or 0x1F3FB <= o <= 0x1F3FF
+                                or (buf.endswith("\u200d") and is_e))
+        if is_e or cont:
+            if buf_e is False:
+                flush()
+            buf += ch
+            buf_e = True
+        else:
+            if buf_e:
+                flush()
+            buf += ch
+            buf_e = False
+    flush()
+    return runs
+
+
+_EMOJI_IMG_CACHE = {}
+
+
+def _emoji_img(cluster, px):
+    """Color emoji via PIL + seguiemj.ttf when available; None -> caller uses emoji font text."""
+    key = (cluster, int(px))
+    if key in _EMOJI_IMG_CACHE:
+        return _EMOJI_IMG_CACHE[key]
+    res = None
+    try:
+        font_path = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", "seguiemj.ttf")
+        if os.path.exists(font_path):
+            from PIL import Image, ImageDraw, ImageFont, ImageTk
+
+            fnt = ImageFont.truetype(font_path, int(px))
+            img = Image.new("RGBA", (max(8, int(px * 2.4)), max(8, int(px * 2.4))), (0, 0, 0, 0))
+            ImageDraw.Draw(img).text((2, 2), cluster, font=fnt, embedded_color=True)
+            bbox = img.getbbox()
+            if bbox:
+                img = img.crop(bbox)
+                res = (ImageTk.PhotoImage(img), img.width, img.height)
+    except Exception:
+        res = None
+    _EMOJI_IMG_CACHE[key] = res
+    return res
+
+
+def _warm_cache_path(rel):
+    try:
+        from core.paths import DATA_DIR
+
+        return Path(DATA_DIR) / "cache" / "warm_phone" / str(rel)
+    except Exception:
+        return None
+
+
+class _WarmPhoneCanvas:
+    """One phone on a single tk.Canvas: in-place redraws only (no widget churn),
+    slide-in ~200ms on chat change, smooth scroll, char-by-char typing via after()."""
+
+    STATUS_H = 20
+    HEADER_H = 52
+    INPUT_ZONE_H = 66
+
+    def __init__(self, app, parent, width=254, height=532):
+        self.app = app
+        self.w = int(width)
+        self.h = int(height)
+        self.canvas = tk.Canvas(parent, width=self.w, height=self.h, highlightthickness=0, bg=_TG_BG)
+        self._f = tkfont.Font(family="Segoe UI", size=13)
+        self._f_b = tkfont.Font(family="Segoe UI", size=13, weight="bold")
+        self._f_sm = tkfont.Font(family="Segoe UI", size=11)
+        self._f_bsm = tkfont.Font(family="Segoe UI", size=11, weight="bold")
+        self._f_tiny = tkfont.Font(family="Segoe UI", size=10)
+        self._f_emoji = tkfont.Font(family="Segoe UI Emoji", size=13)
+        self._f_emoji_sm = tkfont.Font(family="Segoe UI Emoji", size=11)
+        self.state = None
+        self.scroll = 0.0
+        self.scroll_target = 0.0
+        self._trans = None
+        self._typing = None
+        self._toast_text = ""
+        self._toast_until = 0
+        self._demo = False
+        self._demo_tap = None
+        self._anim_after = None
+        self._img_cache = {}
+        self._size_cache = {}
+        self.render()
+
+    # ---------- helpers ----------
+    def _now_ms(self):
+        return int(time.time() * 1000)
+
+    def _run_width(self, chunk, is_e, emoji_px=13):
+        if is_e:
+            im = _emoji_img(chunk, emoji_px)
+            if im:
+                return im[1]
+            return (self._f_emoji if emoji_px >= 13 else self._f_emoji_sm).measure(chunk)
+        return self._f.measure(chunk)
+
+    def _text_width(self, text):
+        return sum(self._run_width(c, e) for c, e in _emoji_runs(text))
+
+    def _truncate(self, text, font, max_w):
+        text = str(text or "")
+        if font.measure(text) <= max_w:
+            return text
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.measure(text[:mid] + "…") <= max_w:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo] + "…"
+
+    def _rr(self, x0, y0, x1, y1, r, fill, outline=""):
+        import math
+
+        r = max(1.0, min(float(r), (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+        pts = []
+        for cx, cy, a0 in [(x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)]:
+            for a in range(a0, a0 + 91, 30):
+                rad = math.radians(a)
+                pts.append((cx + r * math.cos(rad), cy + r * math.sin(rad)))
+        return self.canvas.create_polygon(pts, fill=fill, outline=outline, smooth=True)
+
+    # ---------- state / animation ----------
+    def set_demo(self, on):
+        self._demo = bool(on)
+        self._demo_tap = None
+        self.render()
+
+    def set_demo_tap(self, idx):
+        self._demo_tap = idx
+        self.render()
+
+    def _typing_shown(self, now):
+        if not self._typing:
+            return 0
+        return min(len(self._typing["full"]), max(0, int((now - self._typing["t0"]) / 45)))
+
+    def set_state(self, st):
+        if not st:
+            return
+        now = self._now_ms()
+        prev = self.state or {}
+        prev_chat = (prev.get("chat") or {}).get("id")
+        new_chat = (st.get("chat") or {}).get("id")
+        if self.state is not None and st.get("kind") == "chat" and prev_chat != new_chat:
+            self._trans = {"t0": now, "from": self.state, "from_scroll": self.scroll}
+            self.scroll = 0.0
+            self.scroll_target = 0.0
+        phase = st.get("phase") or "idle"
+        if phase == "reading":
+            self.scroll_target = self._max_scroll(st)
+        elif phase == "typing":
+            txt = st.get("typing_text") or ""
+            if not self._typing or self._typing.get("full") != txt:
+                self._typing = {"full": txt, "t0": now}
+            self.scroll_target = 0.0
+        else:
+            self._typing = None
+            if phase == "idle":
+                self.scroll_target = 0.0
+        err = st.get("error") or ""
+        if err and err != self._toast_text:
+            self._toast_text = err
+            self._toast_until = now + 4000
+        self.state = st
+        self.render()
+        self._ensure_anim()
+
+    def _animating(self):
+        now = self._now_ms()
+        if self._trans and now - self._trans["t0"] < 210:
+            return True
+        if self._typing and (self.state or {}).get("phase") == "typing":
+            return True
+        if abs(self.scroll_target - self.scroll) > 0.6:
+            return True
+        return False
+
+    def _ensure_anim(self):
+        if self._anim_after is None and self._animating():
+            try:
+                self._anim_after = self.canvas.after(16, self._anim_tick)
+            except Exception:
+                self._anim_after = None
+
+    def _anim_tick(self):
+        self._anim_after = None
+        now = self._now_ms()
+        if self._trans and now - self._trans["t0"] >= 210:
+            self._trans = None
+        if abs(self.scroll_target - self.scroll) <= 0.6:
+            self.scroll = self.scroll_target
+        else:
+            self.scroll += (self.scroll_target - self.scroll) * 0.22
+        self.render()
+        self._ensure_anim()
+
+    # ---------- images ----------
+    def _photo_size(self, rel):
+        if rel in self._size_cache:
+            return self._size_cache[rel]
+        size = None
+        path = _warm_cache_path(rel)
+        if path is not None and path.exists():
+            try:
+                from PIL import Image
+
+                with Image.open(path) as im:
+                    size = im.size
+            except Exception:
+                size = None
+        self._size_cache[rel] = size
+        return size
+
+    def _photo_image(self, rel, box_w, box_h):
+        key = ("photo", rel, int(box_w), int(box_h))
+        if key in self._img_cache:
+            return self._img_cache[key]
+        res = None
+        path = _warm_cache_path(rel)
+        if path is not None and path.exists():
+            try:
+                from PIL import Image, ImageDraw, ImageTk
+
+                with Image.open(path) as im0:
+                    im = im0.convert("RGBA")
+                im.thumbnail((int(box_w), int(box_h)), Image.LANCZOS)
+                w2, h2 = im.size
+                mask = Image.new("L", (w2, h2), 0)
+                ImageDraw.Draw(mask).rounded_rectangle([0, 0, w2 - 1, h2 - 1], radius=12, fill=255)
+                out = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
+                out.paste(im, (0, 0), mask)
+                res = (ImageTk.PhotoImage(out), w2, h2)
+            except Exception:
+                res = None
+        self._img_cache[key] = res
+        return res
+
+    def _avatar_image(self, rel, size=68):
+        key = ("avatar", rel, int(size))
+        if key in self._img_cache:
+            return self._img_cache[key]
+        res = None
+        path = _warm_cache_path(rel) if rel else None
+        if path is not None and path.exists():
+            try:
+                from PIL import Image, ImageDraw, ImageTk
+
+                with Image.open(path) as im0:
+                    im = im0.convert("RGBA")
+                w0, h0 = im.size
+                side = min(w0, h0)
+                im = im.crop(((w0 - side) // 2, (h0 - side) // 2, (w0 + side) // 2, (h0 + side) // 2))
+                im = im.resize((int(size), int(size)), Image.LANCZOS)
+                mask = Image.new("L", (int(size), int(size)), 0)
+                ImageDraw.Draw(mask).ellipse([0, 0, int(size) - 1, int(size) - 1], fill=255)
+                out = Image.new("RGBA", (int(size), int(size)), (0, 0, 0, 0))
+                out.paste(im, (0, 0), mask)
+                res = ImageTk.PhotoImage(out)
+            except Exception:
+                res = None
+        self._img_cache[key] = res
+        return res
+
+    # ---------- layout ----------
+    def _wrap(self, text, max_w):
+        space_w = self._f.measure(" ")
+        lines = []
+        cur = []
+        cur_w = 0.0
+
+        def flush():
+            nonlocal cur, cur_w
+            lines.append((cur, cur_w))
+            cur = []
+            cur_w = 0.0
+
+        for word in str(text or "").split(" "):
+            wruns = [(chunk, is_e, self._run_width(chunk, is_e)) for chunk, is_e in _emoji_runs(word)]
+            ww = sum(x[2] for x in wruns)
+            if ww > max_w:
+                if cur:
+                    flush()
+                for kind_txt, is_e, cw in wruns:
+                    if is_e:
+                        if cur and cur_w + cw > max_w:
+                            flush()
+                        cur.append((kind_txt, is_e, cw))
+                        cur_w += cw
+                    else:
+                        buf = ""
+                        buf_w = 0.0
+                        for ch in kind_txt:
+                            chw = self._f.measure(ch)
+                            if cur_w + buf_w + chw > max_w and (cur or buf):
+                                if buf:
+                                    cur.append((buf, False, buf_w))
+                                    cur_w += buf_w
+                                flush()
+                                buf = ""
+                                buf_w = 0.0
+                            buf += ch
+                            buf_w += chw
+                        if buf:
+                            cur.append((buf, False, buf_w))
+                            cur_w += buf_w
+                continue
+            add = ww + (space_w if cur else 0)
+            if cur and cur_w + add > max_w:
+                flush()
+                add = ww
+            if cur:
+                cur.append((" ", False, space_w))
+            cur.extend(wruns)
+            cur_w += add
+        if cur or not lines:
+            flush()
+        return lines
+
+    def _bubble_layout(self, m, max_text_w):
+        text = m.get("text") or ""
+        lines = self._wrap(text, max_text_w) if text else []
+        photo_wh = None
+        if m.get("photo"):
+            sz = self._photo_size(m["photo"])
+            if sz:
+                box_w = min(max_text_w + 8, 190)
+                box_h = 190
+                scale = min(box_w / max(1, sz[0]), box_h / max(1, sz[1]), 1.0)
+                photo_wh = (max(8, int(sz[0] * scale)), max(8, int(sz[1] * scale)))
+        content_w = max([lw for _, lw in lines], default=0)
+        if photo_wh:
+            content_w = max(content_w, photo_wh[0])
+        time_txt = (m.get("time") or "") + ("\u2713" if m.get("ticks") else "")
+        time_w = self._f_tiny.measure(time_txt) + 6 if time_txt else 0
+        line_h = 17
+        pad_x, pad_top, pad_bot = 10, 7, 8
+        time_below = bool(lines) and (content_w + time_w + 8 > max_text_w + (photo_wh[0] - content_w if photo_wh else 0))
+        bw = content_w + pad_x * 2
+        bh = pad_top + (photo_wh[1] + 5 if photo_wh else 0) + len(lines) * line_h + (13 if time_below else 0) + pad_bot
+        return {"lines": lines, "bw": bw, "bh": bh, "photo": photo_wh,
+                "time_txt": time_txt, "time_below": time_below, "line_h": line_h,
+                "pad_x": pad_x, "pad_top": pad_top}
+
+    def _layout_chat(self, st):
+        items = []
+        total = 0.0
+        cur_date = None
+        max_text_w = int(self.w * 0.74) - 24
+        for m in st.get("messages") or []:
+            d = m.get("date") or ""
+            if d and d != cur_date:
+                cur_date = d
+                items.append(("date", _tg_date_label(d), None, 26))
+                total += 26
+            lay = self._bubble_layout(m, max_text_w)
+            items.append(("msg", m, lay, lay["bh"]))
+            total += lay["bh"] + 3
+            if m.get("reactions"):
+                total += 13
+        return items, total
+
+    def _viewport_h(self):
+        return self.h - self.STATUS_H - self.HEADER_H - self.INPUT_ZONE_H
+
+    def _max_scroll(self, st):
+        _, total = self._layout_chat(st)
+        return max(0.0, total - self._viewport_h())
+
+    # ---------- drawing ----------
+    def render(self):
+        c = self.canvas
+        try:
+            c.delete("all")
+        except Exception:
+            return
+        st = self.state
+        now = self._now_ms()
+        if self._trans and st is not None:
+            p = min(1.0, (now - self._trans["t0"]) / 200.0)
+            self._draw_screen(self._trans["from"], dx=-self.w * p, scroll=self._trans["from_scroll"])
+            self._draw_screen(st, dx=self.w * (1.0 - p), scroll=self.scroll)
+        elif st is not None:
+            self._draw_screen(st, dx=0.0, scroll=self.scroll)
+        else:
+            self._draw_empty()
+        self._draw_corner_cuts()
+
+    def _draw_screen(self, st, dx, scroll):
+        kind = (st or {}).get("kind") or "chat"
+        if kind == "list":
+            self._draw_list(st, dx)
+        elif (st or {}).get("chat") is None and kind == "chat":
+            self._draw_empty(dx)
+        else:
+            self._draw_chat(st, dx, scroll)
+
+    def _draw_empty(self, dx=0.0):
+        c = self.canvas
+        c.create_rectangle(dx, 0, dx + self.w, self.h, fill=_TG_BG, outline="")
+        self._draw_status(dx, with_header=True)
+        c.create_text(dx + self.w / 2, self.h / 2 - 10, anchor="center",
+                      text="Telegram", font=self._f_b, fill="white")
+        c.create_text(dx + self.w / 2, self.h / 2 + 16, anchor="center",
+                      text="Нет открытых чатов\nзапустите прогрев — здесь появятся экраны",
+                      font=self._f_sm, fill=_TG_MUTED, justify="center")
+
+    def _draw_status(self, dx, with_header=False):
+        c = self.canvas
+        W = self.w
+        if with_header:
+            c.create_rectangle(dx, 0, dx + W, self.STATUS_H + self.HEADER_H, fill=_TG_HEADER, outline="")
+        c.create_text(dx + 12, 10, anchor="w", text=time.strftime("%H:%M"),
+                      font=self._f_bsm, fill="white")
+        # 5G + signal bars + battery (right side)
+        c.create_text(dx + W - 74, 10, anchor="e", text="5G", font=self._f_bsm, fill="white")
+        bx = dx + W - 70
+        for i in range(4):
+            bh = 4 + i * 3
+            c.create_rectangle(bx + i * 5, 15 - bh, bx + i * 5 + 3, 15, fill="#c7d3e0", outline="")
+        kx = dx + W - 46
+        c.create_rectangle(kx, 5, kx + 20, 15, fill="", outline="#8fa3b8", width=1)
+        c.create_rectangle(kx + 2, 7, kx + 13, 13, fill="#c7d3e0", outline="")
+        c.create_rectangle(kx + 21, 8, kx + 23, 12, fill="#8fa3b8", outline="")
+        # camera punch-hole
+        c.create_oval(dx + W / 2 - 5, 5, dx + W / 2 + 5, 15, fill="#05070a", outline="")
+        c.create_oval(dx + W / 2 - 2, 8, dx + W / 2 + 2, 12, fill="#1d2735", outline="")
+
+    def _draw_avatar(self, cx, cy, r, chat):
+        c = self.canvas
+        if not chat:
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#33415c", outline="")
+            return
+        img = None
+        if chat.get("photo"):
+            img = self._avatar_image(chat["photo"], size=max(16, int(r * 2)))
+        if img is not None:
+            c.create_image(cx, cy, image=img, anchor="center")
+            return
+        seed = sum(ord(ch) for ch in str(chat.get("title") or "?"))
+        color = _AVATAR_COLORS[seed % len(_AVATAR_COLORS)]
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
+        initials = chat.get("initials") or ""
+        if not initials:
+            words = [w for w in str(chat.get("title") or "").replace("@", " ").split() if w]
+            initials = "".join(w[0].upper() for w in words[:2]) or "?"
+        c.create_text(cx, cy, anchor="center", text=initials[:2],
+                      font=self._f_bsm, fill="white")
+
+    def _draw_header_icons(self, dx, cy):
+        c = self.canvas
+        W = self.w
+        # search: circle + handle
+        sx = dx + W - 48
+        c.create_oval(sx - 6, cy - 6, sx + 6, cy + 6, outline="#c7d3e0", width=2)
+        c.create_line(sx + 4, cy + 4, sx + 9, cy + 9, fill="#c7d3e0", width=2)
+        # three dots
+        for i in range(3):
+            yy = cy - 8 + i * 8
+            c.create_oval(dx + W - 18, yy - 2, dx + W - 14, yy + 2, fill="#c7d3e0", outline="")
+
+    def _draw_chat(self, st, dx, scroll):
+        c = self.canvas
+        W, H = self.w, self.h
+        c.create_rectangle(dx, 0, dx + W, H, fill=_TG_BG, outline="")
+        chat = st.get("chat") or {}
+        items, total = self._layout_chat(st)
+        vp_top = self.STATUS_H + self.HEADER_H
+        vp_bottom = H - self.INPUT_ZONE_H
+        maxoff = max(0.0, total - (vp_bottom - vp_top))
+        eff_scroll = max(0.0, min(float(scroll or 0.0), maxoff))
+        y = vp_bottom - 8 - eff_scroll - total
+        for kind, payload, lay, ih in items:
+            if kind == "date":
+                label = payload
+                tw = self._f_tiny.measure(label) + 20
+                self._rr(dx + (W - tw) / 2, y + 3, dx + (W + tw) / 2, y + 23, 10, _TG_PILL)
+                c.create_text(dx + W / 2, y + 13, anchor="center", text=label,
+                              font=self._f_tiny, fill="#c7d3e0")
+                y += ih
+            else:
+                m = payload
+                bw = lay["bw"]
+                bx = dx + W - 10 - bw if m.get("out") else dx + 10
+                self._draw_bubble(m, lay, bx, y, dx)
+                y += ih + 3
+                if m.get("reactions"):
+                    y += 13
+        # header (opaque, covers message overflow)
+        c.create_rectangle(dx, 0, dx + W, vp_top, fill=_TG_HEADER, outline="")
+        c.create_line(dx + 20, vp_top - 26, dx + 11, vp_top - 18, fill="white", width=2)
+        c.create_line(dx + 11, vp_top - 18, dx + 20, vp_top - 10, fill="white", width=2)
+        self._draw_avatar(dx + 48, vp_top - 18, 17, chat)
+        title_max = W - 118
+        title = self._truncate(chat.get("title") or "Telegram", self._f_b, title_max)
+        c.create_text(dx + 74, vp_top - 30, anchor="w", text=title, font=self._f_b, fill="white")
+        sub = chat.get("subtitle") or ""
+        if sub:
+            c.create_text(dx + 74, vp_top - 10, anchor="w", text=self._truncate(sub, self._f_tiny, title_max),
+                          font=self._f_tiny, fill=_TG_MUTED)
+        self._draw_header_icons(dx, vp_top - 18)
+        # status bar on top of header
+        self._draw_status(dx)
+        # input zone (opaque)
+        c.create_rectangle(dx, vp_bottom, dx + W, H, fill=_TG_BG, outline="")
+        self._draw_input(st, dx)
+        # home indicator
+        self._rr(dx + W / 2 - 35, H - 9, dx + W / 2 + 35, H - 4, 2, "#5b6b7d")
+        # error toast (top, under header)
+        now = self._now_ms()
+        if self._toast_text and now < self._toast_until:
+            tw = self._f_sm.measure(self._toast_text) + 28
+            ty = vp_top + 8
+            self._rr(dx + (W - tw) / 2, ty, dx + (W + tw) / 2, ty + 30, 15, "#232f42", outline="#31445c")
+            c.create_text(dx + W / 2, ty + 15, anchor="center", text=self._truncate(self._toast_text, self._f_sm, tw - 16),
+                          font=self._f_sm, fill="white")
+        if self._demo:
+            self._rr(dx + 8, vp_top + 8, dx + 66, vp_top + 28, 10, "#b45309")
+            c.create_text(dx + 37, vp_top + 18, anchor="center", text="ДЕМО",
+                          font=self._f_bsm, fill="white")
+
+    def _draw_input(self, st, dx):
+        c = self.canvas
+        W, H = self.w, self.h
+        y0 = H - self.INPUT_ZONE_H + 8
+        y1 = H - 18
+        cy = (y0 + y1) / 2
+        self._rr(dx + 8, y0, dx + W - 8, y1, 22, _TG_HEADER)
+        # smiley icon (drawn)
+        sx = dx + 24
+        c.create_oval(sx - 8, cy - 8, sx + 8, cy + 8, outline=_TG_MUTED, width=1)
+        c.create_oval(sx - 4, cy - 3, sx - 2, cy - 1, fill=_TG_MUTED, outline="")
+        c.create_oval(sx + 2, cy - 3, sx + 4, cy - 1, fill=_TG_MUTED, outline="")
+        c.create_arc(sx - 5, cy - 2, sx + 5, cy + 7, start=200, extent=140, outline=_TG_MUTED, width=1, style="arc")
+        now = self._now_ms()
+        phase = st.get("phase") or "idle"
+        shown_text = ""
+        if phase == "typing" and self._typing:
+            shown = self._typing_shown(now)
+            shown_text = self._typing["full"][:shown]
+        tx = dx + 42
+        max_w = W - 110
+        if shown_text:
+            disp = shown_text
+            while disp and self._text_width(disp) > max_w:
+                disp = disp[:-1]
+            c.create_text(tx, cy, anchor="w", text=disp, font=self._f, fill="#eef3f8")
+            if (now // 450) % 2 == 0:
+                curx = tx + self._text_width(disp) + 1
+                c.create_line(curx, cy - 9, curx, cy + 9, fill=_TG_ACCENT, width=2)
+            # send button
+            bx = dx + W - 28
+            c.create_oval(bx - 13, cy - 13, bx + 13, cy + 13, fill=_TG_ACCENT, outline="")
+            c.create_polygon([(bx - 6, cy - 4), (bx + 8, cy), (bx - 6, cy + 4), (bx - 2, cy)],
+                             fill="white", outline="")
+        else:
+            c.create_text(tx, cy, anchor="w", text="Сообщение", font=self._f, fill=_TG_MUTED)
+            # mic icon (drawn)
+            mx = dx + W - 28
+            self._rr(mx - 4, cy - 10, mx + 4, cy + 2, 4, _TG_MUTED)
+            c.create_arc(mx - 8, cy - 8, mx + 8, cy + 10, start=180, extent=180, outline=_TG_MUTED, width=2, style="arc")
+            c.create_line(mx, cy + 9, mx, cy + 12, fill=_TG_MUTED, width=2)
+
+    def _draw_bubble(self, m, lay, x, y, dx=0.0):
+        c = self.canvas
+        out = bool(m.get("out"))
+        fill = _TG_OUT if out else _TG_IN
+        bw, bh = lay["bw"], lay["bh"]
+        self._rr(x, y, x + bw, y + bh, 10, fill)
+        # tail
+        if out:
+            c.create_polygon([(x + bw - 13, y + bh - 2), (x + bw + 5, y + bh + 3), (x + bw - 3, y + bh - 9)],
+                             fill=fill, outline="")
+        else:
+            c.create_polygon([(x + 13, y + bh - 2), (x - 5, y + bh + 3), (x + 3, y + bh - 9)],
+                             fill=fill, outline="")
+        ty = y + lay["pad_top"]
+        if lay.get("photo"):
+            pw, ph = lay["photo"]
+            im = self._photo_image(m["photo"], pw + 24, ph + 24) if m.get("photo") else None
+            if im is not None:
+                img, iw, ih = im
+                c.create_image(x + lay["pad_x"] + iw / 2, ty + ih / 2, image=img, anchor="center")
+                ty += ih + 5
+            else:
+                self._rr(x + lay["pad_x"], ty, x + lay["pad_x"] + pw, ty + ph, 10, "#223146")
+                c.create_text(x + lay["pad_x"] + pw / 2, ty + ph / 2, anchor="center",
+                              text="фото", font=self._f_sm, fill=_TG_MUTED)
+                ty += ph + 5
+        cx = x + lay["pad_x"]
+        for runs, _lw in lay["lines"]:
+            rx = cx
+            for chunk, is_e, cw in runs:
+                if is_e:
+                    im = _emoji_img(chunk, 13)
+                    if im is not None:
+                        img, iw, ih = im
+                        c.create_image(rx + iw / 2, ty + lay["line_h"] / 2, image=img, anchor="center")
+                    else:
+                        c.create_text(rx, ty - 1, anchor="nw", text=chunk, font=self._f_emoji, fill="#eef3f8")
+                elif chunk:
+                    c.create_text(rx, ty - 1, anchor="nw", text=chunk, font=self._f, fill="#eef3f8")
+                rx += cw
+            ty += lay["line_h"]
+        if lay.get("time_txt"):
+            if lay["time_below"]:
+                c.create_text(x + bw - lay["pad_x"], y + bh - 6, anchor="se",
+                              text=lay["time_txt"], font=self._f_tiny, fill=_TG_TIME)
+            else:
+                c.create_text(x + bw - lay["pad_x"], y + bh - 6, anchor="se",
+                              text=lay["time_txt"], font=self._f_tiny, fill=_TG_TIME)
+        # reactions pill under the bubble
+        reacts = m.get("reactions") or []
+        if reacts:
+            px = x + 8 if not out else x + bw - 8
+            py = y + bh - 9
+            for r in reacts:
+                emo = str(r.get("emoji") or "")
+                cnt = str(r.get("count") or 1)
+                im = _emoji_img(emo, 11) if emo else None
+                ew = im[1] if im else self._f_emoji_sm.measure(emo)
+                pw = ew + self._f_tiny.measure(cnt) + 14
+                rx0 = px if not out else px - pw
+                self._rr(rx0, py, rx0 + pw, py + 19, 9, "#223146",
+                         outline=_TG_ACCENT if r.get("me") else "")
+                if im is not None:
+                    c.create_image(rx0 + 7 + im[1] / 2, py + 10, image=im[0], anchor="center")
+                elif emo:
+                    c.create_text(rx0 + 7, py + 9, anchor="w", text=emo, font=self._f_emoji_sm, fill="white")
+                c.create_text(rx0 + 7 + ew + 2, py + 10, anchor="w", text=cnt, font=self._f_tiny, fill="white")
+                px = rx0 + pw + 5 if not out else rx0 - 5
+
+    def _draw_list(self, st, dx):
+        c = self.canvas
+        W, H = self.w, self.h
+        c.create_rectangle(dx, 0, dx + W, H, fill=_TG_BG, outline="")
+        c.create_rectangle(dx, 0, dx + W, self.STATUS_H + 44, fill=_TG_HEADER, outline="")
+        self._draw_status(dx)
+        c.create_text(dx + 16, self.STATUS_H + 22, anchor="w", text="Telegram",
+                      font=tkfont.Font(family="Segoe UI", size=17, weight="bold"), fill="white")
+        self._draw_header_icons(dx, self.STATUS_H + 22)
+        y = self.STATUS_H + 44
+        for idx, ch in enumerate(st.get("chats") or []):
+            if idx == self._demo_tap:
+                c.create_rectangle(dx, y, dx + W, y + 64, fill="#1d2b3d", outline="")
+            self._draw_avatar(dx + 34, y + 32, 20, ch)
+            c.create_text(dx + 64, y + 20, anchor="w",
+                          text=self._truncate(ch.get("title") or "", self._f_b, W - 140),
+                          font=self._f_b, fill="white")
+            c.create_text(dx + 64, y + 42, anchor="w",
+                          text=self._truncate(ch.get("last") or "", self._f_sm, W - 110),
+                          font=self._f_sm, fill=_TG_MUTED)
+            c.create_text(dx + W - 12, y + 18, anchor="e", text=str(ch.get("time") or ""),
+                          font=self._f_tiny, fill=_TG_MUTED)
+            unread = int(ch.get("unread") or 0)
+            if unread:
+                tw = max(20, self._f_tiny.measure(str(unread)) + 12)
+                self._rr(dx + W - 12 - tw, y + 34, dx + W - 12, y + 52, 9, _TG_ACCENT)
+                c.create_text(dx + W - 12 - tw / 2, y + 43, anchor="center", text=str(unread),
+                              font=self._f_tiny, fill="white")
+            y += 64
+
+    def _draw_corner_cuts(self):
+        import math
+
+        c = self.canvas
+        W, H = self.w, self.h
+        r = 20
+        cut = BG
+        corners = [(0, 0, 0), (W, 0, 90), (W, H, 180), (0, H, 270)]
+        for cx0, cy0, base in corners:
+            cx = min(max(cx0, r), W - r)
+            cy = min(max(cy0, r), H - r)
+            pts = [(cx0, cy0)]
+            for a in range(base, base + 91, 18):
+                rad = math.radians(a)
+                pts.append((cx + r * math.cos(rad), cy + r * math.sin(rad)))
+            pts.append((cx0, cy0))
+            c.create_polygon(pts, fill=cut, outline="")
+
 
 
 class App(ctk.CTk):
@@ -2318,6 +3058,208 @@ class App(ctk.CTk):
             self._bind_click_all(slot, lambda e, i=click_idx: self._warm_phone_click(i))
         return w
 
+    def _warm_build_canvas_slot(self, content):
+        """Slot 0: caption + single-canvas phone + under-phone status lines."""
+        cap = ctk.CTkFrame(content, fg_color="transparent")
+        cap.pack(fill="x", padx=4, pady=(0, 3))
+        dot = ctk.CTkLabel(cap, text="●", font=("Segoe UI", 13), text_color=MUTED)
+        dot.pack(side="left")
+        name = ctk.CTkLabel(cap, text="—", font=("Segoe UI Semibold", 13), text_color=TEXT, anchor="w")
+        name.pack(side="left", padx=(6, 0))
+        status = ctk.CTkLabel(cap, text="", font=("Segoe UI", 11), text_color=MUTED, anchor="w")
+        status.pack(side="left", padx=8)
+        cp = _WarmPhoneCanvas(self, content, width=254, height=532)
+        cp.canvas.pack(pady=(0, 2))
+        try:
+            cp.canvas.bind("<Button-1>", lambda e: self._warm_phone_click(0))
+        except Exception:
+            pass
+        current = ctk.CTkLabel(content, text="", font=("Segoe UI", 11), text_color=TEXT, anchor="w", wraplength=300)
+        current.pack(fill="x", padx=4, pady=(5, 0))
+        timer = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
+        timer.pack(fill="x", padx=4, pady=(0, 2))
+        proxy_l = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w", wraplength=300)
+        proxy_l.pack(fill="x", padx=4, pady=(0, 4))
+        return {"canvas_phone": cp, "dot": dot, "name": name, "status": status,
+                "current": current, "timer": timer, "proxy": proxy_l}
+
+    def _warm_render_canvas_slot(self, w, a, screens, acc_logs):
+        cp = w["canvas_phone"]
+        phone = str(a.get("phone") or a.get("id") or "?")
+        running = bool(a.get("running"))
+        paused = bool(a.get("paused"))
+        last = acc_logs[0] if acc_logs else None
+        last_action = str(last.get("action") or "") if last else ""
+        w["name"].configure(text=phone)
+        if last_action == "proxy_pause" and not running:
+            st_txt, st_col = "⛔ пауза — нет прокси", BAD
+        elif paused:
+            st_txt, st_col = "⏸ пауза", "#facc15"
+        elif running:
+            st_txt, st_col = "● работает", OK
+        elif last_action == "stop":
+            st_txt, st_col = "⏹ остановлен", MUTED
+        elif str(a.get("warm_status") or "") == "warmed":
+            st_txt, st_col = "✅ прогрет", OK
+        elif str(a.get("warm_status") or "") == "warming":
+            st_txt, st_col = "ждёт завтра", MUTED
+        elif last and str(last.get("status") or "") == "error":
+            st_txt, st_col = "⚠ ошибка", BAD
+        else:
+            st_txt, st_col = "не грелся", MUTED
+        w["status"].configure(text=st_txt, text_color=st_col)
+        try:
+            w["dot"].configure(text_color=st_col if (running or paused or last_action == "proxy_pause") else MUTED)
+        except Exception:
+            pass
+        verb = self._WARM_VERBS.get(last_action, "")
+        scr = (screens or {}).get(str(a.get("id"))) if screens else None
+        if scr and scr.get("phase") == "waiting":
+            w["current"].configure(text=f"⏳ Ждёт {int(scr.get('wait_seconds') or 0)} сек (лимит Telegram)")
+        elif paused:
+            w["current"].configure(text="⏸ Прогрев на паузе")
+        elif last_action == "proxy_pause" and not running:
+            w["current"].configure(text="⛔ Нет рабочего прокси — аккаунт на паузе")
+        elif running and verb:
+            w["current"].configure(text=f"Сейчас: {verb}…")
+        elif verb:
+            w["current"].configure(text=f"Последнее: {verb}")
+        else:
+            w["current"].configure(text="")
+        w["timer"].configure(text=self._warm_ago(last))
+        px_label = a.get("proxy_label") or ""
+        if px_label:
+            proto = self._ptx_proto_name(a.get("proxy_protocol"))
+            country = f" [{a.get('proxy_country')}]" if a.get("proxy_country") else ""
+            risk_txt = " · ⚠️ заходил с твоего IP" if a.get("direct_ip_risk") else ""
+            w["proxy"].configure(text=f"🌐 {proto}{country} {px_label}{risk_txt}",
+                                 text_color=BAD if a.get("direct_ip_risk") else MUTED)
+        else:
+            w["proxy"].configure(text="⚠️ без прокси — твой IP", text_color=BAD)
+        if scr and not getattr(self, "_warm_demo_on", False):
+            cp.set_state(scr)
+
+    def _warm_demo_toggle(self):
+        """ДЕМО: scripted open/scroll/type/react play on the canvas phone (no real sends)."""
+        phones = getattr(self, "_warm_phones", []) or []
+        cp = phones[0].get("canvas_phone") if phones else None
+        if cp is None:
+            self.toast("Телефон ещё не построен — зайди во вкладку прогрева", BAD)
+            return
+        if getattr(self, "_warm_demo_on", False):
+            self._warm_demo_on = False
+            self._warm_demo_token = getattr(self, "_warm_demo_token", 0) + 1
+            cp.set_demo(False)
+            scr = None
+            try:
+                aid0 = (getattr(self, "_warm_slot_ids", {}) or {}).get(0)
+                scr = (getattr(self, "_warm_screens", {}) or {}).get(str(aid0)) if aid0 else None
+            except Exception:
+                scr = None
+            if scr:
+                cp.set_state(scr)
+            self.toast("ДЕМО выключено — снова настоящие данные", OK)
+            return
+        try:
+            photo_path = _warm_cache_path("photos/demo_photo.jpg")
+            if photo_path is not None and not photo_path.exists():
+                from PIL import Image, ImageDraw
+
+                photo_path.parent.mkdir(parents=True, exist_ok=True)
+                img = Image.new("RGB", (640, 420), "#20344d")
+                dr = ImageDraw.Draw(img)
+                for i in range(420):
+                    dr.line([(0, i), (640, i)], fill=(32 + i // 6, 52 + i // 4, 77 + i // 3))
+                dr.ellipse([250, 60, 390, 200], fill="#f59e0b")
+                dr.polygon([(0, 420), (220, 220), (420, 420)], fill="#16283e")
+                dr.polygon([(300, 420), (480, 260), (640, 420)], fill="#1d3550")
+                img.save(photo_path, "JPEG", quality=85)
+        except Exception:
+            pass
+        self._warm_demo_on = True
+        self._warm_demo_token = getattr(self, "_warm_demo_token", 0) + 1
+        tok = self._warm_demo_token
+        cp.set_demo(True)
+        today = time.strftime("%Y-%m-%d")
+        yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+
+        def M(mid, out, text, tm, date, photo="", ticks=None, reactions=None):
+            return {"id": mid, "out": out, "text": text, "time": tm, "date": date, "photo": photo,
+                    "ticks": (1 if out else 0) if ticks is None else ticks, "reactions": reactions or []}
+
+        base_msgs = [
+            M(1, False, "Вчера обсуждали обновление телефонов 📱", "23:41", yesterday),
+            M(2, False, "Сегодня запустили живые экраны, смотри", "11:58", today),
+            M(3, True, "Доброе утро! 👍", "11:59", today),
+            M(4, False, "Смотри, фото тоже показывается", "12:00", today, photo="photos/demo_photo.jpg"),
+            M(5, False, "Привет! Так выглядит настоящий чат — пузыри, время, хвосты", "12:01", today),
+            M(6, True, "Вижу: чат, пузыри и время", "12:02", today),
+            M(7, False, "А теперь напишу сообщение — смотри в поле ввода", "12:03", today),
+        ]
+        lst = {"kind": "list", "phase": "idle", "chat": None, "messages": [],
+               "chats": [{"title": "ДЕМО · Группа тестировщиков", "last": "А теперь напишу сообщение…", "time": "12:03", "unread": 2, "initials": "ДЕ"},
+                         {"title": "Избранное", "last": "заметка", "time": "11:40", "unread": 0, "initials": "★"},
+                         {"title": "Новости · канал", "last": "главное за день", "time": "11:15", "unread": 5, "initials": "Н"}]}
+        chat = {"kind": "chat", "phase": "idle",
+                "chat": {"id": 424242, "title": "ДЕМО · Группа тестировщиков", "subtitle": "128 участников", "photo": "", "initials": "ДЕ"},
+                "messages": list(base_msgs), "typing_text": "", "error": ""}
+
+        def alive():
+            return getattr(self, "_warm_demo_on", False) and getattr(self, "_warm_demo_token", 0) == tok
+
+        def step(fn):
+            def go():
+                if alive():
+                    fn()
+            return go
+
+        cp.set_state(lst)
+        self.after(900, step(lambda: cp.set_demo_tap(0)))
+
+        def _open():
+            cp.set_demo_tap(None)
+            cp.set_state(chat)
+
+        self.after(1200, step(_open))
+        self.after(1800, step(lambda: cp.set_state({**chat, "phase": "reading"})))
+        self.after(3400, step(lambda: cp.set_state({**chat, "phase": "typing", "typing_text": "Привет! Это демо живого телефона 📱"})))
+
+        def _sent():
+            cur = cp.state or chat
+            m2 = dict(cur)
+            m2["messages"] = list(cur.get("messages") or []) + [
+                M(8, True, "Привет! Это демо живого телефона 📱", time.strftime("%H:%M"), today, ticks=2)]
+            m2["phase"] = "idle"
+            m2["typing_text"] = ""
+            m2["error"] = ""
+            cp.set_state(m2)
+
+        self.after(5800, step(_sent))
+
+        def _react():
+            cur = cp.state or chat
+            m2 = dict(cur)
+            mm = [dict(x) for x in (cur.get("messages") or [])]
+            for x in mm:
+                if x.get("id") == 5:
+                    x["reactions"] = [{"emoji": "❤️", "count": 1, "me": True}]
+            m2["messages"] = mm
+            m2["phase"] = "idle"
+            m2["error"] = ""
+            cp.set_state(m2)
+
+        self.after(6700, step(_react))
+
+        def _err():
+            cur = cp.state or chat
+            m2 = dict(cur)
+            m2["phase"] = "error"
+            m2["error"] = "ДЕМО: чат не найден"
+            cp.set_state(m2)
+
+        self.after(7800, step(_err))
+        self.toast("ДЕМО телефона: открытие чата, прокрутка, набор текста", "#f59e0b")
+
     def _warm_build_phones(self, count=5):
         holder = getattr(self, "warm_phones_frame", None)
         if holder is None:
@@ -2327,8 +3269,15 @@ class App(ctk.CTk):
             outer = ctk.CTkFrame(holder, fg_color="transparent")
             content = ctk.CTkFrame(outer, fg_color="transparent")
             content.pack(fill="both", expand=True)
+            w = None
+            if i == 0:
+                try:
+                    w = self._warm_build_canvas_slot(content)
+                except Exception:
+                    w = None
             try:
-                w = self._warm_make_phone(content, wrap=185, click_idx=i)
+                if w is None:
+                    w = self._warm_make_phone(content, wrap=185, click_idx=i)
             except Exception as exc:  # one broken phone must not kill the whole tab
                 w = {"slot": ctk.CTkFrame(content, fg_color=CARD, corner_radius=16),
                      "outer": outer, "content": content, "_shown": "phone"}
@@ -2548,10 +3497,12 @@ class App(ctk.CTk):
         self._warm_select_account(idx)
         self._warm_open_phone(idx)
 
-    def _warm_render_phones(self, accs: list, logs: list):
+    def _warm_render_phones(self, accs: list, logs: list, screens=None):
         slots = getattr(self, "_warm_phones", None)
         if not slots:
             return
+        if screens is None:
+            screens = getattr(self, "_warm_screens", {}) or {}
         by_id = {}
         for a in accs or []:
             try:
@@ -2599,6 +3550,12 @@ class App(ctk.CTk):
                     pass
                 w["content"].pack(fill="both", expand=True)
                 w["_shown"] = "phone"
+            if w.get("canvas_phone") is not None:
+                try:
+                    self._warm_render_canvas_slot(w, a, screens, feed_by_acc.get(aid) or [])
+                except Exception:
+                    pass
+                continue
             try:
                 self._warm_apply_phone(w, a, feed_by_acc.get(aid) or [], tick)
             except Exception:
@@ -2819,6 +3776,11 @@ class App(ctk.CTk):
         ctk.CTkLabel(prow, text="📱 Живой прогрев", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(side="left")
         ctk.CTkLabel(prow, text="до 5 телефонов · клик открывает телефон крупно (журнал + пауза/стоп) · обновляется без моргания",
                      font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
+        _demo_btn = ctk.CTkButton(prow, text="▶ ДЕМО телефона", width=170, height=32, corner_radius=9,
+                                  command=self._warm_demo_toggle)
+        style_button(_demo_btn)
+        _demo_btn.pack(side="right")
+        ctk.CTkLabel(prow, text="ДЕМО", font=("Segoe UI Bold", 11), text_color="#f59e0b").pack(side="right", padx=(0, 6))
         self.warm_phones_frame = ctk.CTkFrame(f, fg_color="transparent")
         self.warm_phones_frame.pack(fill="x", padx=18, pady=(2, 6))
         self._warm_slot_ids: dict = {}
@@ -2859,6 +3821,8 @@ class App(ctk.CTk):
                         logs = res.get("logs") or []
                         self._warm_last_accs = accs
                         self._warm_last_logs = logs
+                        screens = res.get("screens") or {}
+                        self._warm_screens = screens
                         try:
                             prev_id = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "warm_menu") else None
                             self._warm_sel = {"Все аккаунты": None}
@@ -2888,7 +3852,7 @@ class App(ctk.CTk):
                         else:
                             plan_txt = f"Аккаунтов: {len(accs)} · прогрев пойдёт по очереди, между аккаунтами пауза"
                         try:
-                            self._warm_render_phones(accs, logs)
+                            self._warm_render_phones(accs, logs, screens)
                         except Exception:
                             pass
                         try:
