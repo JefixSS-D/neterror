@@ -646,7 +646,7 @@ class App(ctk.CTk):
         "monitor": "_mon_refresh_all", "proxies_top": "_ptx_refresh",
     }
     _REBUILD_ON_SHOW = {"users"}  # toggling a user calls show_tab to refresh the list
-    _WRAP_SCROLL_TABS = {"dashboard", "proxies_top"}  # stack tabs wrapped in a scrollable frame
+    _WRAP_SCROLL_TABS = {"dashboard", "proxies_top", "warmup"}  # stack tabs wrapped in a scrollable frame
 
     def show_tab(self, key: str):
         self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
@@ -711,13 +711,29 @@ class App(ctk.CTk):
                 _canvas.bind("<Configure>", lambda e, c=_canvas, w=_win_id: c.itemconfigure(w, width=e.width), add="+")
             except Exception:
                 pass
+        cache[key] = frame  # cache BEFORE building: a builder crash must never
+        # leave an orphan frame gridded over other tabs (grid_remove only touches cached frames)
         orig_content = self.content
         self.content = target  # tab builders pack into self.content
         try:
             getattr(self, "tab_" + key)()
+        except Exception as exc:  # noqa: BLE001 - one broken tab must not poison the window
+            try:
+                for ch in list(frame.winfo_children()):
+                    ch.destroy()
+            except Exception:
+                pass
+            try:
+                ctk.CTkLabel(frame, text=f"⚠️ Вкладка не построилась: {exc}",
+                             font=("Segoe UI", 13), text_color=BAD).pack(anchor="w", padx=24, pady=24)
+            except Exception:
+                pass
+            try:
+                self.toast(f"Ошибка вкладки «{key}»: {exc}", BAD)
+            except Exception:
+                pass
         finally:
             self.content = orig_content
-        cache[key] = frame
 
     def _show_dashboard_frame(self):
         self._show_embedded_frame("dashboard")
@@ -2293,6 +2309,10 @@ class App(ctk.CTk):
         w = {"slot": slot, "dot": dot, "name": name, "status": status, "plan": plan, "bar": bar,
              "clock": clock, "avatar": avatar, "chat_name": chat_name, "chat_sub": chat_sub,
              "bubbles": bubbles, "typing": typing, "current": current, "timer": timer, "proxy": proxy_l}
+        try:
+            slot.pack(fill="both", expand=True)
+        except Exception:
+            pass
         if click_idx is not None:
             self._bind_click_all(slot, lambda e, i=click_idx: self._warm_phone_click(i))
         return w
@@ -2306,7 +2326,18 @@ class App(ctk.CTk):
             outer = ctk.CTkFrame(holder, fg_color="transparent")
             content = ctk.CTkFrame(outer, fg_color="transparent")
             content.pack(fill="both", expand=True)
-            w = self._warm_make_phone(content, wrap=185, click_idx=i)
+            try:
+                w = self._warm_make_phone(content, wrap=185, click_idx=i)
+            except Exception as exc:  # one broken phone must not kill the whole tab
+                w = {"slot": ctk.CTkFrame(content, fg_color=CARD, corner_radius=16),
+                     "outer": outer, "content": content, "_shown": "phone"}
+                ctk.CTkLabel(w["slot"], text=f"⚠️ телефон не построился:\n{exc}",
+                             font=("Segoe UI", 10), text_color=BAD).pack(padx=10, pady=20)
+                w["slot"].pack(fill="both", expand=True)
+                w["empty"] = w["slot"]
+                self._warm_phones.append(w)
+                outer.grid(row=0, column=i, sticky="nsew", padx=4, pady=4)
+                continue
             w["outer"] = outer
             w["content"] = content
             empty = ctk.CTkFrame(outer, fg_color=CARD, corner_radius=16, border_width=1, border_color="#263554")
@@ -2567,7 +2598,10 @@ class App(ctk.CTk):
                     pass
                 w["content"].pack(fill="both", expand=True)
                 w["_shown"] = "phone"
-            self._warm_apply_phone(w, a, feed_by_acc.get(aid) or [], tick)
+            try:
+                self._warm_apply_phone(w, a, feed_by_acc.get(aid) or [], tick)
+            except Exception:
+                pass
 
     # --- big phone modal -------------------------------------------------
     def _warm_open_phone(self, idx: int):
@@ -2771,7 +2805,8 @@ class App(ctk.CTk):
         self._warm_sel: dict = {}
         row = ctk.CTkFrame(f, fg_color="transparent")
         row.pack(fill="x", padx=22, pady=(16, 4))
-        self.warm_menu = ctk.CTkOptionMenu(row, values=["Загрузка аккаунтов…"], height=40, corner_radius=10)
+        self.warm_menu = ctk.CTkOptionMenu(row, values=["Загрузка аккаунтов…"], height=40, corner_radius=10,
+                                           dynamic_resizing=False, width=420)
         self.warm_menu.pack(side="left", fill="x", expand=True, padx=(0, 8))
         b = ctk.CTkButton(row, text="🔥 Запустить прогрев", width=200, height=40, corner_radius=10, command=self._warm_start)
         style_button(b, primary=True)
@@ -2786,7 +2821,13 @@ class App(ctk.CTk):
         self.warm_phones_frame = ctk.CTkFrame(f, fg_color="transparent")
         self.warm_phones_frame.pack(fill="x", padx=18, pady=(2, 6))
         self._warm_slot_ids: dict = {}
-        self._warm_build_phones(5)
+        try:
+            self._warm_build_phones(5)
+        except Exception as exc:  # phones are decorative — the tab/log must still work
+            try:
+                self.toast(f"Телефоны прогрева не построились: {exc}", BAD)
+            except Exception:
+                pass
         lrow = ctk.CTkFrame(f, fg_color="transparent")
         lrow.pack(fill="x", padx=22, pady=(6, 4))
         ctk.CTkLabel(lrow, text="🖥 Лог прогрева", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(side="left")
@@ -2794,7 +2835,10 @@ class App(ctk.CTk):
                      font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
         self.warm_log_box = ctk.CTkScrollableFrame(f, fg_color=BG, corner_radius=12, border_width=1, border_color="#263554")
         self.warm_log_box.pack(fill="x", padx=22, pady=(0, 14), height=205)
-        self._warm_refresh()
+        try:
+            self._warm_refresh()
+        except Exception:
+            pass
 
     def _warm_refresh(self):
         token = getattr(self, "_warm_poll_token", 0)
@@ -2806,52 +2850,73 @@ class App(ctk.CTk):
                 res = {"ok": False, "error": str(e)[:150]}
 
             def show():
-                if token != getattr(self, "_warm_poll_token", token):
-                    return
-                if res.get("ok"):
-                    accs = res.get("accounts") or []
-                    logs = res.get("logs") or []
-                    self._warm_last_accs = accs
-                    self._warm_last_logs = logs
-                    prev_id = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "warm_menu") else None
-                    self._warm_sel = {"Все аккаунты": None}
-                    values = ["Все аккаунты"]
-                    for a in accs:
-                        label = f"{a.get('phone')} · день {a.get('day')} · {a.get('warm_status')} · действий: {a.get('actions')}"
-                        self._warm_sel[label] = int(a["id"])
-                        values.append(label)
-                    self.warm_menu.configure(values=values)
-                    restore = next((k for k, v in self._warm_sel.items() if v == prev_id and prev_id is not None), "Все аккаунты")
-                    self.warm_menu.set(restore if restore in values else values[0])
-                    sel_id = self._warm_sel.get(self.warm_menu.get())
-                    sel = next((a for a in accs if sel_id is not None and int(a["id"]) == sel_id), None)
-                    if sel:
-                        cd = ""
-                        lf = sel.get("last_full_warmup_date") or ""
+                try:
+                    if token != getattr(self, "_warm_poll_token", token):
+                        return  # stale result (tab rebuilt) — reschedule below still runs
+                    if res.get("ok"):
+                        accs = res.get("accounts") or []
+                        logs = res.get("logs") or []
+                        self._warm_last_accs = accs
+                        self._warm_last_logs = logs
                         try:
-                            from datetime import datetime, timedelta
+                            prev_id = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "warm_menu") else None
+                            self._warm_sel = {"Все аккаунты": None}
+                            values = ["Все аккаунты"]
+                            for a in accs:
+                                label = f"{a.get('phone')} · день {a.get('day')} · {a.get('warm_status')} · действий: {a.get('actions')}"
+                                self._warm_sel[label] = int(a["id"])
+                                values.append(label)
+                            self.warm_menu.configure(values=values)
+                            restore = next((k for k, v in self._warm_sel.items() if v == prev_id and prev_id is not None), "Все аккаунты")
+                            self.warm_menu.set(restore if restore in values else values[0])
+                            sel_id = self._warm_sel.get(self.warm_menu.get())
+                        except Exception:
+                            sel_id = None
+                        sel = next((a for a in accs if sel_id is not None and int(a["id"]) == sel_id), None)
+                        if sel:
+                            cd = ""
+                            lf = sel.get("last_full_warmup_date") or ""
+                            try:
+                                from datetime import datetime, timedelta
 
-                            if lf and datetime.now() - datetime.fromisoformat(str(lf)) < timedelta(hours=24):
-                                cd = " · ⏳ кулдаун до завтра"
+                                if lf and datetime.now() - datetime.fromisoformat(str(lf)) < timedelta(hours=24):
+                                    cd = " · ⏳ кулдаун до завтра"
+                            except Exception:
+                                pass
+                            plan_txt = f"📅 День {sel.get('day')} — «{sel.get('plan_name')}» · статус: {sel.get('warm_status')} · действий сегодня: {sel.get('actions')}{cd}"
+                        else:
+                            plan_txt = f"Аккаунтов: {len(accs)} · прогрев пойдёт по очереди, между аккаунтами пауза"
+                        try:
+                            self._warm_render_phones(accs, logs)
                         except Exception:
                             pass
-                        self.lbl_warm_plan.configure(
-                            text=f"📅 День {sel.get('day')} — «{sel.get('plan_name')}» · статус: {sel.get('warm_status')} · действий сегодня: {sel.get('actions')}{cd}")
+                        try:
+                            self._warm_render_logs(logs)
+                        except Exception:
+                            pass
+                        try:
+                            if getattr(self, "_warm_modal", None):
+                                self._warm_modal_update(accs, logs)
+                        except Exception:
+                            pass
+                        try:
+                            self.lbl_warm_plan.configure(text=plan_txt)
+                        except Exception:
+                            pass
                     else:
-                        self.lbl_warm_plan.configure(
-                            text=f"Аккаунтов: {len(accs)} · прогрев пойдёт по очереди, между аккаунтами пауза")
-                    self._warm_render_phones(accs, logs)
-                    self._warm_render_logs(logs)
-                    if getattr(self, "_warm_modal", None):
-                        self._warm_modal_update(accs, logs)
-                else:
-                    try:
-                        self.lbl_warm_plan.configure(
-                            text=f"⚠️ Статус прогрева не обновился: {res.get('error') or 'сервер не отвечает'} (повтор через секунду)")
-                    except Exception:
-                        pass
-                if getattr(self, "current_tab", "") == "warmup":
-                    self.after(1000, self._warm_refresh)
+                        try:
+                            self.lbl_warm_plan.configure(
+                                text=f"⚠️ Статус прогрева не обновился: {res.get('error') or 'сервер не отвечает'} (повтор через секунду)")
+                        except Exception:
+                            pass
+                except Exception:
+                    pass  # the poll must NEVER die — reschedule below
+                finally:
+                    if getattr(self, "current_tab", "") == "warmup":
+                        try:
+                            self.after(1000, self._warm_refresh)
+                        except Exception:
+                            pass
             self.after(0, show)
         threading.Thread(target=work, daemon=True).start()
 
@@ -2896,8 +2961,7 @@ class App(ctk.CTk):
         sig = tuple((lg.get("id"), lg.get("status"), lg.get("error")) for lg in logs[:40])
         if getattr(self, "_warm_log_sig", None) == sig and getattr(self, "_warm_log_box", None) is box:
             return
-        self._warm_log_sig = sig
-        self._warm_log_box = box
+        self._warm_log_box = box  # signature is stored only after a successful build (below)
         yview = None
         try:
             yview = box._parent_canvas.yview()
@@ -2908,6 +2972,7 @@ class App(ctk.CTk):
         if not logs:
             ctk.CTkLabel(box, text="Логов пока нет — запусти прогрев, действия появятся здесь цветными строками.",
                          font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=12, pady=10)
+            self._warm_log_sig = sig
             return
         for lg in logs[:40]:
             status = str(lg.get("status") or "")
@@ -2923,6 +2988,7 @@ class App(ctk.CTk):
             if lg.get("error"):
                 ctk.CTkLabel(row, text=str(lg["error"])[:64], font=("Segoe UI", 11), text_color=BAD).pack(side="left", padx=(0, 8))
             ctk.CTkLabel(row, text=f"[{status or '…'}]", font=("Consolas", 11), text_color=scol).pack(side="right", padx=(0, 10))
+        self._warm_log_sig = sig
         if yview:
             try:
                 box._parent_canvas.yview_moveto(yview[0])
