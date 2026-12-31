@@ -1022,7 +1022,25 @@ def _wv_dll_locations():
 
 
 def _wv_import_clr():
-    """import clr with explicit runtime fallbacks (netfx is present on every Windows)."""
+    """STA-init this thread, then import clr with explicit runtime fallbacks.
+
+    pythonnet starts its runtime by CoInitializeEx(MTA) on the calling thread;
+    WebView2 environment creation then dies with RPC_E_CHANGED_MODE
+    (0x80010106) because it requires STA. Initializing the thread as STA
+    *before* the first clr import makes pythonnet tolerate the existing
+    apartment and WebView2 can create its environment. The HRESULT is kept
+    in _WV_RUNTIME["com_hr"] for the in-slot diagnostics.
+    """
+    if sys.platform.startswith("win") and not _WV_RUNTIME.get("_com_tried"):
+        _WV_RUNTIME["_com_tried"] = True
+        try:
+            import ctypes
+
+            _hr = ctypes.windll.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+            _WV_RUNTIME["com_hr"] = int(_hr) & 0xFFFFFFFF
+            _wv_log(f"CoInitializeEx(STA) на потоке Tk: HRESULT=0x{_WV_RUNTIME['com_hr']:08X}")
+        except Exception as e:
+            _wv_log(f"CoInitializeEx(STA) не выполнился: {e}")
     try:
         import clr
 
@@ -1043,7 +1061,7 @@ def _wv_import_clr():
 
 
 def _wv_load_runtime():
-    if _WV_RUNTIME:
+    if _WV_RUNTIME.get("env_cls") is not None:
         return _WV_RUNTIME
     try:
         clr = _wv_import_clr()
@@ -1136,6 +1154,13 @@ class _WarmWebViewPhone:
         self._deadline = time.time() + 30
         self._diag("старт: загрузка pythonnet и DLL WebView2…")
         _wv_load_runtime()  # raises RuntimeError naming the failed stage (fast, sync)
+        _com_hr = _WV_RUNTIME.get("com_hr")
+        if _com_hr is not None:
+            self._diag(f"COM на потоке Tk: CoInitializeEx(STA) = 0x{_com_hr:08X}")
+            if _com_hr == 0x80010106:
+                raise RuntimeError(
+                    "поток Tk уже инициализирован как MTA (RPC_E_CHANGED_MODE): WebView2 требует STA — "
+                    "нужен выделенный STA-поток для контроллера")
         self._diag("pythonnet и DLL WebView2 загружены; создаю среду WebView2…")
         self._poll_env()
 
