@@ -1074,6 +1074,14 @@ def _wv_load_runtime():
     _wv_log("этап 4/4 OK: типы WebView2.Core получены")
     return _WV_RUNTIME
 
+_WV_JS_ERROR_HOOK = (
+    "window.addEventListener('error',function(e){try{window.chrome.webview.postMessage("
+    "JSON.stringify({type:'jserror',source:'window.onerror',message:String(e.message||e.error||'error')}))}catch(_){}});"
+    "try{var _wvCe=console.error;console.error=function(){try{window.chrome.webview.postMessage("
+    "JSON.stringify({type:'jserror',source:'console.error',message:Array.prototype.map.call(arguments,String).join(' ')}))}catch(_){}"
+    "_wvCe.apply(console,arguments);};}catch(_){}"
+)
+
 class _WarmWebViewPhone:
     """Chat-list phone on a child WebView2 controller parented to a Tk frame HWND.
 
@@ -1098,6 +1106,9 @@ class _WarmWebViewPhone:
         self._slot_w = None
         self._ctrl_task = None
         self._rect_cls = None
+        self._nav_stage = None
+        self._test_ok = False
+        self._last_bounds_logged = None
         try:
             host_frame.bind("<Configure>", lambda e: self._schedule_resize())
         except Exception:
@@ -1112,12 +1123,20 @@ class _WarmWebViewPhone:
         except Exception:
             pass
 
+    def _diag(self, msg, bad=False):
+        try:
+            self.app._warm_webview_diag(msg, self._slot_w, bad=bad)
+        except Exception:
+            pass
+
     def start(self):
         if self._started:
             return
         self._started = True
         self._deadline = time.time() + 30
+        self._diag("старт: загрузка pythonnet и DLL WebView2…")
         _wv_load_runtime()  # raises RuntimeError naming the failed stage (fast, sync)
+        self._diag("pythonnet и DLL WebView2 загружены; создаю среду WebView2…")
         self._poll_env()
 
     def _poll_env(self):
@@ -1157,6 +1176,7 @@ class _WarmWebViewPhone:
                 return
             st["env"] = task.Result
             _wv_log("среда WebView2 создана")
+            self._diag("среда WebView2 создана; создаю контроллер…")
             self._start_controller(st["env"])
             return
         if time.time() > self._deadline:
@@ -1173,6 +1193,7 @@ class _WarmWebViewPhone:
         except Exception as e:
             self._fail(f"HWND слота телефона: {e}")
             return
+        self._diag(f"HWND слота получен ({hwnd}); создаю контроллер WebView2…")
         try:
             self._ctrl_task = env.CreateCoreWebView2ControllerAsync(hwnd)
         except Exception as e:
@@ -1213,6 +1234,7 @@ class _WarmWebViewPhone:
             self._controller = controller
             core = controller.CoreWebView2
             self._core = core
+            self._diag("контроллер WebView2 создан")
             try:
                 core.Settings.IsWebMessageEnabled = True
             except Exception:
@@ -1224,25 +1246,89 @@ class _WarmWebViewPhone:
             core.SetVirtualHostNameToFolderMapping("media.local", str(media_root), kind.Allow)
             try:
                 core.WebMessageReceived += self._on_web_message
-            except Exception:
-                pass
+            except Exception as e:
+                self._diag(f"WebMessageReceived не подписан: {e}", bad=True)
+            try:
+                core.NavigationCompleted += self._on_nav_completed
+            except Exception as e:
+                self._diag(f"NavigationCompleted не подписан: {e}", bad=True)
+            try:
+                core.DOMContentLoaded += self._on_dom_loaded
+            except Exception as e:
+                self._diag(f"DOMContentLoaded не подписан: {e}", bad=True)
+            try:
+                core.AddScriptToExecuteOnDocumentCreatedCallback(_WV_JS_ERROR_HOOK)
+            except Exception as e:
+                self._diag(f"JS-хук ошибок не установлен: {e}", bad=True)
             try:
                 self._rect_cls = type(controller.Bounds)
             except Exception:
                 self._rect_cls = None
             self._do_resize()
-            core.Navigate("https://app.local/phone.html")
-            _wv_log("контроллер WebView2 готов: задан размер, страница телефона открывается")
+            self._nav_stage = "test"
+            core.Navigate("https://app.local/test.html")
+            self._diag("открываю ТЕСТОВУЮ страницу (test.html)…")
             self._ready = True
             if self._pending is not None:
                 self._push(self._pending)
         except Exception as e:
             self._fail(f"инициализация страницы телефона: {e}")
 
+    def _advance_to_phone(self):
+        if self._test_ok or self._nav_stage == "phone":
+            return
+        self._test_ok = True
+        self._nav_stage = "phone"
+        self._last_json = None
+        self._diag("тестовая страница OK — открываю страницу телефона…")
+        try:
+            self._core.Navigate("https://app.local/phone.html")
+        except Exception as e:
+            self._fail(f"Navigate на страницу телефона: {e}")
+
+    def _on_nav_completed(self, sender, args):
+        stage = getattr(self, "_nav_stage", None) or "?"
+        try:
+            ok = bool(args.IsSuccess)
+        except Exception:
+            ok = None
+        try:
+            status = str(args.WebErrorStatus)
+        except Exception:
+            status = "?"
+        self._diag(f"NavigationCompleted[{stage}]: success={ok} WebErrorStatus={status}", bad=(ok is False))
+        self._last_json = None
+        if ok is False:
+            self._fail(f"страница '{stage}' не загрузилась (WebErrorStatus={status})")
+            return
+        if stage == "test":
+            self._advance_to_phone()
+
+    def _on_dom_loaded(self, sender, args):
+        stage = getattr(self, "_nav_stage", None) or "?"
+        self._diag(f"DOMContentLoaded[{stage}]")
+
     def _on_web_message(self, sender, args):
+        payload = None
+        try:
+            raw = getattr(args, "WebMessageAsJson", None)
+            if raw:
+                import json as _json
+
+                payload = _json.loads(raw)
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return
+        mtype = payload.get("type")
+        if mtype == "hello":
+            self._diag(f"JS hello со страницы '{payload.get('page')}' (мост работает)")
+            if (payload.get("page") or "") == "test":
+                self._advance_to_phone()
+        elif mtype == "jserror":
+            self._diag(f"JS ОШИБКА [{payload.get('source')}]: {str(payload.get('message') or '')[:140]}", bad=True)
         # Slice step: taps from the page are received but not acted on yet
         # (opening a chat inside the phone is step 2).
-        pass
 
     def set_state(self, payload):
         if self._failed or payload is None:
@@ -1320,6 +1406,10 @@ class _WarmWebViewPhone:
                     return
             self._rect_cls = rect_cls
             self._controller.Bounds = rect_cls(0, 0, w, h)
+            _bounds = (w, h)
+            if _bounds != self._last_bounds_logged:
+                self._last_bounds_logged = _bounds
+                self._diag(f"контроллер WebView2: размер {w}x{h}")
         except Exception:
             pass  # transient during layout; the next Configure retries
 
@@ -3435,9 +3525,12 @@ class App(ctk.CTk):
         name.pack(side="left", padx=(6, 0))
         status = ctk.CTkLabel(cap, text="", font=("Segoe UI", 11), text_color=MUTED, anchor="w")
         status.pack(side="left", padx=8)
-        werr = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=BAD, anchor="w", wraplength=300)
+        werr = ctk.CTkLabel(content, text="", font=("Segoe UI", 9), text_color=BAD, anchor="w", wraplength=300)
+        _diag_lines = getattr(self, "_warm_webview_diag_lines", []) or []
         _fail_reason = getattr(self, "_warm_webview_fail_reason", "")
-        if _fail_reason:
+        if _diag_lines:
+            werr.configure(text="\n".join(_diag_lines))
+        elif _fail_reason:
             werr.configure(text=f"⚠ WebView2 не запустился: {_fail_reason[:170]}")
         werr.pack(fill="x", padx=4, pady=(0, 2))
         cp = _WarmPhoneCanvas(self, content, width=254, height=532)
@@ -3521,6 +3614,36 @@ class App(ctk.CTk):
         if scr and not getattr(self, "_warm_demo_on", False):
             w["webview_phone"].set_state(_phone_web.state_for_js(scr))
 
+    def _warm_webview_diag(self, msg, w=None, bad=False):
+        """Diagnostics line -> webview.log + the label under the phone (last 5 lines)."""
+        try:
+            lines = getattr(self, "_warm_webview_diag_lines", None)
+            if lines is None:
+                lines = self._warm_webview_diag_lines = []
+        except Exception:
+            lines = []
+        lines.append(f"{time.strftime('%H:%M:%S')} {msg}")
+        del lines[:-5]
+        _wv_log(str(msg))
+        targets = []
+        if w is not None:
+            targets.append(w)
+        try:
+            _phones0 = (getattr(self, "_warm_phones", []) or [{}])[0]
+            if isinstance(_phones0, dict) and _phones0 not in targets:
+                targets.append(_phones0)
+        except Exception:
+            pass
+        text = "\n".join(lines)
+        col = BAD if (bad or "ОШИБКА" in text) else MUTED
+        for tw in targets:
+            try:
+                lab = tw.get("webview_error")
+                if lab is not None:
+                    lab.configure(text=text, text_color=col)
+            except Exception:
+                pass
+
     def _warm_webview_failed(self, reason, w=None):
         """WebView2 failure must be VISIBLE: log file + toast + in-slot error label."""
         reason = str(reason or "неизвестная ошибка")[:300]
@@ -3533,17 +3656,11 @@ class App(ctk.CTk):
             print(f"[warmup] WebView2 не запустился: {reason}")
         except Exception:
             pass
+        self._warm_webview_diag(f"ОШИБКА: {reason}", w, bad=True)
         try:
             self.toast(f"⚠ WebView2: {reason[:120]}", BAD)
         except Exception:
             pass
-        if w is not None:
-            try:
-                lab = w.get("webview_error")
-                if lab is not None:
-                    lab.configure(text=f"⚠ WebView2 не запустился: {reason[:170]}")
-            except Exception:
-                pass
 
     def _warm_build_webview_slot(self, content):
         """Slot 0: caption + WebView2 phone (HTML chat list) + under-phone lines.
@@ -3571,7 +3688,7 @@ class App(ctk.CTk):
         host = ctk.CTkFrame(content, fg_color="#000000", corner_radius=16, border_width=1,
                             border_color="#263554", width=272, height=590)
         host.pack(pady=(0, 2))
-        err = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=BAD, anchor="w", wraplength=300)
+        err = ctk.CTkLabel(content, text="", font=("Segoe UI", 9), text_color=MUTED, anchor="w", wraplength=300)
         err.pack(fill="x", padx=4, pady=(0, 2))
         current = ctk.CTkLabel(content, text="", font=("Segoe UI", 11), text_color=TEXT, anchor="w", wraplength=300)
         current.pack(fill="x", padx=4, pady=(5, 0))

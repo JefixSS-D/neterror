@@ -189,6 +189,27 @@ body.demo #demo-badge{display:block}
 """
 
 
+TEST_HTML = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebView2 test</title>
+<style>
+body{background:#0b3d91;color:#fff;font-family:Roboto,'Segoe UI',sans-serif;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}
+h1{font-size:36px;font-weight:700;margin:0 0 14px}
+p{font-size:16px;line-height:1.55;opacity:.95}
+</style>
+</head>
+<body>
+<h1>WEBVIEW OK</h1>
+<p>Тестовая страница внутри Tk-слота загрузилась локально.<br>Если ты видишь этот текст — контроллер WebView2 работает и рисует страницу.</p>
+<script>try{window.chrome.webview.postMessage(JSON.stringify({type:'hello', page:'test'}));}catch(e){}</script>
+</body>
+</html>
+"""
+
+
 def ensure_webroot(data_dir=None) -> Path:
     """Write phone.html + copy Roboto into DATA_DIR/cache/warm_phone/webroot (idempotent)."""
     if data_dir is None:
@@ -204,6 +225,13 @@ def ensure_webroot(data_dir=None) -> Path:
         current = None
     if current != PHONE_HTML:
         html_path.write_text(PHONE_HTML, encoding="utf-8")
+    test_path = root / "test.html"
+    try:
+        current_test = test_path.read_text(encoding="utf-8") if test_path.exists() else None
+    except Exception:
+        current_test = None
+    if current_test != TEST_HTML:
+        test_path.write_text(TEST_HTML, encoding="utf-8")
     for name in ("Roboto-Regular.ttf", "Roboto-Medium.ttf", "Roboto-Bold.ttf"):
         src = resource_path(f"assets/fonts/{name}")
         dst = root / "fonts" / name
