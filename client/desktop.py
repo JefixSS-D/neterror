@@ -984,6 +984,17 @@ _WV_RUNTIME = {}
 _WV_ENV_STATE = {"task": None, "env": None, "error": None}
 
 
+def _wv_log(msg):
+    try:
+        logp = _warm_cache_path("webview.log")
+        if logp is not None:
+            logp.parent.mkdir(parents=True, exist_ok=True)
+            with open(logp, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except Exception:
+        pass
+
+
 def _wv_dll_locations():
     """Locate Microsoft.Web.WebView2.Core.dll + WebView2Loader.dll (bundled via pywebview)."""
     bases = []
@@ -996,25 +1007,54 @@ def _wv_dll_locations():
     _mp = getattr(sys, "_MEIPASS", None)
     if _mp:
         bases.append(Path(_mp) / "webview" / "lib")
+    try:
+        bases.append(Path(sys.executable).resolve().parent / "webview" / "lib")
+    except Exception:
+        pass
+    tried = []
     for base in bases:
         core = base / "Microsoft.Web.WebView2.Core.dll"
         loader = base / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll"
+        tried.append(str(base))
         if core.exists() and loader.exists():
             return base, core, loader
-    raise RuntimeError("не найдены DLL WebView2 в сборке (искал webview/lib)")
+    raise RuntimeError("не найдены DLL WebView2 в сборке (искал: " + "; ".join(tried) + ")")
+
+
+def _wv_import_clr():
+    """import clr with explicit runtime fallbacks (netfx is present on every Windows)."""
+    try:
+        import clr
+
+        return clr
+    except Exception as e_first:
+        last = e_first
+        for _mode in ("netfx", "coreclr"):
+            try:
+                from pythonnet import load as _pn_load
+
+                _pn_load(_mode)
+                import clr
+
+                return clr
+            except Exception as e:
+                last = e
+        raise RuntimeError(f"import clr (pythonnet) [обычный старт и netfx/coreclr]: {last}")
 
 
 def _wv_load_runtime():
     if _WV_RUNTIME:
         return _WV_RUNTIME
     try:
-        import clr  # pythonnet
+        clr = _wv_import_clr()
     except Exception as e:
-        raise RuntimeError(f"этап 1/5 import clr (pythonnet): {e}")
+        raise RuntimeError(f"этап 1/4 {_wv_import_clr.__name__}: {e}")
+    _wv_log("этап 1/4 OK: pythonnet/clr загружен")
     try:
         base, core_dll, loader_dll = _wv_dll_locations()
     except Exception as e:
-        raise RuntimeError(f"этап 2/5 поиск DLL WebView2: {e}")
+        raise RuntimeError(f"этап 2/4 поиск DLL WebView2: {e}")
+    _wv_log(f"этап 2/4 OK: DLL WebView2 найдены в {base}")
     try:
         if sys.platform.startswith("win"):
             for _d in (str(loader_dll.parent), str(base)):
@@ -1024,23 +1064,15 @@ def _wv_load_runtime():
                     pass
         clr.AddReference(str(core_dll))
     except Exception as e:
-        raise RuntimeError(f"этап 3/5 загрузка Microsoft.Web.WebView2.Core.dll: {e}")
+        raise RuntimeError(f"этап 3/4 загрузка Microsoft.Web.WebView2.Core.dll: {e}")
+    _wv_log("этап 3/4 OK: Microsoft.Web.WebView2.Core.dll загружена")
     try:
         from Microsoft.Web.WebView2.Core import CoreWebView2Environment, CoreWebView2HostResourceAccessKind
     except Exception as e:
-        raise RuntimeError(f"этап 4/5 типы WebView2.Core: {e}")
-    try:
-        from System.Drawing import Rectangle
-    except Exception:
-        try:
-            clr.AddReference("System.Drawing.Primitives")
-            from System.Drawing import Rectangle
-        except Exception as e:
-            raise RuntimeError(f"этап 5/5 System.Drawing.Rectangle: {e}")
-    _WV_RUNTIME.update(env_cls=CoreWebView2Environment, kind_cls=CoreWebView2HostResourceAccessKind,
-                       Rectangle=Rectangle, lib_base=base)
+        raise RuntimeError(f"этап 4/4 типы WebView2.Core: {e}")
+    _WV_RUNTIME.update(env_cls=CoreWebView2Environment, kind_cls=CoreWebView2HostResourceAccessKind, lib_base=base)
+    _wv_log("этап 4/4 OK: типы WebView2.Core получены")
     return _WV_RUNTIME
-
 
 class _WarmWebViewPhone:
     """Chat-list phone on a child WebView2 controller parented to a Tk frame HWND.
@@ -1065,6 +1097,7 @@ class _WarmWebViewPhone:
         self._deadline = 0
         self._slot_w = None
         self._ctrl_task = None
+        self._rect_cls = None
         try:
             host_frame.bind("<Configure>", lambda e: self._schedule_resize())
         except Exception:
@@ -1123,6 +1156,7 @@ class _WarmWebViewPhone:
                 self._fail(f"среда WebView2: {exc}")
                 return
             st["env"] = task.Result
+            _wv_log("среда WebView2 создана")
             self._start_controller(st["env"])
             return
         if time.time() > self._deadline:
@@ -1192,8 +1226,13 @@ class _WarmWebViewPhone:
                 core.WebMessageReceived += self._on_web_message
             except Exception:
                 pass
+            try:
+                self._rect_cls = type(controller.Bounds)
+            except Exception:
+                self._rect_cls = None
             self._do_resize()
             core.Navigate("https://app.local/phone.html")
+            _wv_log("контроллер WebView2 готов: задан размер, страница телефона открывается")
             self._ready = True
             if self._pending is not None:
                 self._push(self._pending)
@@ -1266,7 +1305,21 @@ class _WarmWebViewPhone:
                 return
             w = max(10, int(rect.right - rect.left))
             h = max(10, int(rect.bottom - rect.top))
-            self._controller.Bounds = _WV_RUNTIME["Rectangle"](0, 0, w, h)
+            rect_cls = self._rect_cls or _WV_RUNTIME.get("Rectangle")
+            if rect_cls is None:
+                try:
+                    rect_cls = type(self._controller.Bounds)
+                except Exception:
+                    rect_cls = None
+            if rect_cls is None:
+                try:
+                    from System.Drawing import Rectangle as rect_cls
+
+                    _WV_RUNTIME["Rectangle"] = rect_cls
+                except Exception:
+                    return
+            self._rect_cls = rect_cls
+            self._controller.Bounds = rect_cls(0, 0, w, h)
         except Exception:
             pass  # transient during layout; the next Configure retries
 
@@ -3382,6 +3435,11 @@ class App(ctk.CTk):
         name.pack(side="left", padx=(6, 0))
         status = ctk.CTkLabel(cap, text="", font=("Segoe UI", 11), text_color=MUTED, anchor="w")
         status.pack(side="left", padx=8)
+        werr = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=BAD, anchor="w", wraplength=300)
+        _fail_reason = getattr(self, "_warm_webview_fail_reason", "")
+        if _fail_reason:
+            werr.configure(text=f"⚠ WebView2 не запустился: {_fail_reason[:170]}")
+        werr.pack(fill="x", padx=4, pady=(0, 2))
         cp = _WarmPhoneCanvas(self, content, width=254, height=532)
         cp.canvas.pack(pady=(0, 2))
         try:
@@ -3394,7 +3452,7 @@ class App(ctk.CTk):
         timer.pack(fill="x", padx=4, pady=(0, 2))
         proxy_l = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w", wraplength=300)
         proxy_l.pack(fill="x", padx=4, pady=(0, 4))
-        return {"canvas_phone": cp, "dot": dot, "name": name, "status": status,
+        return {"canvas_phone": cp, "webview_error": werr, "dot": dot, "name": name, "status": status,
                 "current": current, "timer": timer, "proxy": proxy_l}
 
     def _warm_slot_caption(self, w, a, screens, acc_logs):
@@ -3467,13 +3525,10 @@ class App(ctk.CTk):
         """WebView2 failure must be VISIBLE: log file + toast + in-slot error label."""
         reason = str(reason or "неизвестная ошибка")[:300]
         try:
-            logp = _warm_cache_path("webview.log")
-            if logp is not None:
-                logp.parent.mkdir(parents=True, exist_ok=True)
-                with open(logp, "a", encoding="utf-8") as f:
-                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} WebView2: {reason}\n")
+            self._warm_webview_fail_reason = reason
         except Exception:
             pass
+        _wv_log(f"WebView2: {reason}")
         try:
             print(f"[warmup] WebView2 не запустился: {reason}")
         except Exception:
@@ -3487,16 +3542,20 @@ class App(ctk.CTk):
                 lab = w.get("webview_error")
                 if lab is not None:
                     lab.configure(text=f"⚠ WebView2 не запустился: {reason[:170]}")
-                    lab.pack(fill="x", padx=4, pady=(0, 2))
             except Exception:
                 pass
 
     def _warm_build_webview_slot(self, content):
         """Slot 0: caption + WebView2 phone (HTML chat list) + under-phone lines.
 
-        Raises on early (sync) startup failure — caller logs it and falls back
-        to the Canvas phone; async failures land in _warm_webview_failed.
+        The .NET runtime is loaded BEFORE any widget is packed, so a sync
+        failure leaves no half-built black host behind (the v1.2.0 screenshot
+        bug). The phone keeps its fixed 9:19.5 size, centered in the slot.
+        Raises on early (sync) startup failure — caller logs the reason and
+        falls back to the Canvas phone; async failures land in
+        _warm_webview_failed and stay visible under the phone.
         """
+        _wv_load_runtime()
         cap = ctk.CTkFrame(content, fg_color="transparent")
         cap.pack(fill="x", padx=4, pady=(0, 3))
         dot = ctk.CTkLabel(cap, text="●", font=("Segoe UI", 13), text_color=MUTED)
@@ -3509,10 +3568,11 @@ class App(ctk.CTk):
             cap.bind("<Button-1>", lambda e: self._warm_phone_click(0))
         except Exception:
             pass
-        host = ctk.CTkFrame(content, fg_color="#000000", corner_radius=20, border_width=1,
-                            border_color="#263554", height=532)
-        host.pack(fill="both", expand=True, padx=2, pady=(0, 2))
+        host = ctk.CTkFrame(content, fg_color="#000000", corner_radius=16, border_width=1,
+                            border_color="#263554", width=272, height=590)
+        host.pack(pady=(0, 2))
         err = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=BAD, anchor="w", wraplength=300)
+        err.pack(fill="x", padx=4, pady=(0, 2))
         current = ctk.CTkLabel(content, text="", font=("Segoe UI", 11), text_color=TEXT, anchor="w", wraplength=300)
         current.pack(fill="x", padx=4, pady=(5, 0))
         timer = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
@@ -3523,7 +3583,19 @@ class App(ctk.CTk):
         w = {"webview_phone": wv, "webview_error": err, "dot": dot, "name": name, "status": status,
              "current": current, "timer": timer, "proxy": proxy_l}
         wv._slot_w = w
-        wv.start()
+        try:
+            wv.start()
+        except Exception:
+            try:
+                wv.destroy()
+            except Exception:
+                pass
+            for _wd in (cap, host, err, current, timer, proxy_l):
+                try:
+                    _wd.destroy()
+                except Exception:
+                    pass
+            raise
         return w
 
     def _warm_demo_toggle_webview(self, wv):
@@ -3692,6 +3764,13 @@ class App(ctk.CTk):
         holder = getattr(self, "warm_phones_frame", None)
         if holder is None:
             return
+        for _old in getattr(self, "_warm_phones", []) or []:
+            try:
+                _owv = _old.get("webview_phone") if isinstance(_old, dict) else None
+                if _owv is not None:
+                    _owv.destroy()
+            except Exception:
+                pass
         self._warm_phones = []
         for i in range(count):
             outer = ctk.CTkFrame(holder, fg_color="transparent")
@@ -3761,7 +3840,7 @@ class App(ctk.CTk):
         if width <= 1 or width == getattr(self, "_warm_last_width", 0):
             return
         self._warm_last_width = width
-        per_row = max(1, min(5, int(width // 275) or 1))
+        per_row = max(1, min(5, int(width // 292) or 1))
         holder = getattr(self, "warm_phones_frame", None)
         if holder is None:
             return
