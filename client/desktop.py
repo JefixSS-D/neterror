@@ -23,7 +23,6 @@ except ImportError:
     raise SystemExit("Для запуска GUI нужен customtkinter: pip install customtkinter pillow")
 
 from client.api import ClientAPI, SERVER_URL, plan_bulk_assign, update_available
-from client import phone_web as _phone_web
 
 def _enable_crash_log():
     """faulthandler -> crash.log BESIDE THE EXE (frozen) / repo root (dev).
@@ -1004,529 +1003,6 @@ class _WarmPhoneCanvas:
 
 
 
-# ===== Телефон на встроенном WebView2 (дочерний HWND в Tk-слоте; шаг 1 — список чатов) =====
-_WV_RUNTIME = {}
-_WV_ENV_STATE = {"task": None, "env": None, "error": None}
-
-
-def _wv_log(msg):
-    try:
-        logp = _warm_cache_path("webview.log")
-        if logp is not None:
-            logp.parent.mkdir(parents=True, exist_ok=True)
-            with open(logp, "a", encoding="utf-8") as f:
-                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
-                f.flush()
-    except Exception:
-        pass
-
-
-def _wv_dll_locations():
-    """Locate Microsoft.Web.WebView2.Core.dll + WebView2Loader.dll (bundled via pywebview)."""
-    bases = []
-    try:
-        import webview as _wv_mod
-
-        bases.append(Path(_wv_mod.__file__).resolve().parent / "lib")
-    except Exception:
-        pass
-    _mp = getattr(sys, "_MEIPASS", None)
-    if _mp:
-        bases.append(Path(_mp) / "webview" / "lib")
-    try:
-        bases.append(Path(sys.executable).resolve().parent / "webview" / "lib")
-    except Exception:
-        pass
-    tried = []
-    for base in bases:
-        core = base / "Microsoft.Web.WebView2.Core.dll"
-        loader = base / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll"
-        tried.append(str(base))
-        if core.exists() and loader.exists():
-            return base, core, loader
-    raise RuntimeError("не найдены DLL WebView2 в сборке (искал: " + "; ".join(tried) + ")")
-
-
-def _wv_import_clr():
-    """STA-init this thread, then import clr with explicit runtime fallbacks.
-
-    pythonnet starts its runtime by CoInitializeEx(MTA) on the calling thread;
-    WebView2 environment creation then dies with RPC_E_CHANGED_MODE
-    (0x80010106) because it requires STA. Initializing the thread as STA
-    *before* the first clr import makes pythonnet tolerate the existing
-    apartment and WebView2 can create its environment. The HRESULT is kept
-    in _WV_RUNTIME["com_hr"] for the in-slot diagnostics.
-    """
-    if sys.platform.startswith("win") and not _WV_RUNTIME.get("_com_tried"):
-        _WV_RUNTIME["_com_tried"] = True
-        try:
-            import ctypes
-
-            _hr = ctypes.windll.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
-            _WV_RUNTIME["com_hr"] = int(_hr) & 0xFFFFFFFF
-            _wv_log(f"CoInitializeEx(STA) на потоке Tk: HRESULT=0x{_WV_RUNTIME['com_hr']:08X}")
-        except Exception as e:
-            _wv_log(f"CoInitializeEx(STA) не выполнился: {e}")
-    try:
-        import clr
-
-        return clr
-    except Exception as e_first:
-        last = e_first
-        for _mode in ("netfx", "coreclr"):
-            try:
-                from pythonnet import load as _pn_load
-
-                _pn_load(_mode)
-                import clr
-
-                return clr
-            except Exception as e:
-                last = e
-        raise RuntimeError(f"import clr (pythonnet) [обычный старт и netfx/coreclr]: {last}")
-
-
-def _wv_load_runtime():
-    if _WV_RUNTIME.get("env_cls") is not None:
-        return _WV_RUNTIME
-    try:
-        clr = _wv_import_clr()
-    except Exception as e:
-        raise RuntimeError(f"этап 1/4 {_wv_import_clr.__name__}: {e}")
-    _wv_log("этап 1/4 OK: pythonnet/clr загружен")
-    try:
-        base, core_dll, loader_dll = _wv_dll_locations()
-    except Exception as e:
-        raise RuntimeError(f"этап 2/4 поиск DLL WebView2: {e}")
-    _wv_log(f"этап 2/4 OK: DLL WebView2 найдены в {base}")
-    try:
-        if sys.platform.startswith("win"):
-            for _d in (str(loader_dll.parent), str(base)):
-                try:
-                    os.add_dll_directory(_d)
-                except Exception:
-                    pass
-        clr.AddReference(str(core_dll))
-    except Exception as e:
-        raise RuntimeError(f"этап 3/4 загрузка Microsoft.Web.WebView2.Core.dll: {e}")
-    _wv_log("этап 3/4 OK: Microsoft.Web.WebView2.Core.dll загружена")
-    try:
-        from Microsoft.Web.WebView2.Core import CoreWebView2Environment, CoreWebView2HostResourceAccessKind
-    except Exception as e:
-        raise RuntimeError(f"этап 4/4 типы WebView2.Core: {e}")
-    _WV_RUNTIME.update(env_cls=CoreWebView2Environment, kind_cls=CoreWebView2HostResourceAccessKind, lib_base=base)
-    _wv_log("этап 4/4 OK: типы WebView2.Core получены")
-    return _WV_RUNTIME
-
-
-class _WarmWebViewPhone:
-    """Chat-list phone on a child WebView2 controller parented to a Tk frame HWND.
-
-    All WebView2 calls run on the Tk thread; async creation is polled with
-    after() so the UI (and the Telethon thread) never block. Every failure is
-    reported via app._warm_webview_failed (webview.log + toast + in-slot label).
-    """
-
-    def __init__(self, app, host_frame):
-        self.app = app
-        self.host = host_frame
-        self._controller = None
-        self._core = None
-        self._ready = False
-        self._failed = False
-        self._started = False
-        self._last_json = None
-        self._pending = None
-        self._resize_after = None
-        self._poll_after = None
-        self._deadline = 0
-        self._slot_w = None
-        self._ctrl_task = None
-        self._rect_cls = None
-        self._nav_stage = None
-        self._test_ok = False
-        self._last_bounds_logged = None
-        self._event_delegates = []
-        self._nav_after = None
-        self._nav_after2 = None
-        try:
-            host_frame.bind("<Configure>", lambda e: self._schedule_resize())
-        except Exception:
-            pass
-
-    def _fail(self, reason):
-        if self._failed:
-            return
-        self._failed = True
-        try:
-            self.app._warm_webview_failed(reason, self._slot_w)
-        except Exception:
-            pass
-
-    def _diag(self, msg, bad=False):
-        try:
-            self.app._warm_webview_diag(msg, self._slot_w, bad=bad)
-        except Exception:
-            pass
-
-    def start(self):
-        if self._started:
-            return
-        self._started = True
-        self._deadline = time.time() + 30
-        self._diag("старт: загрузка pythonnet и DLL WebView2…")
-        _wv_load_runtime()  # raises RuntimeError naming the failed stage (fast, sync)
-        _com_hr = _WV_RUNTIME.get("com_hr")
-        if _com_hr is not None:
-            self._diag(f"COM на потоке Tk: CoInitializeEx(STA) = 0x{_com_hr:08X}")
-            if _com_hr == 0x80010106:
-                raise RuntimeError(
-                    "поток Tk уже инициализирован как MTA (RPC_E_CHANGED_MODE): WebView2 требует STA — "
-                    "нужен выделенный STA-поток для контроллера")
-        self._diag("pythonnet и DLL WebView2 загружены; создаю среду WebView2…")
-        self._poll_env()
-
-    def _poll_env(self):
-        if self._failed:
-            return
-        st = _WV_ENV_STATE
-        if st["env"] is not None:
-            self._start_controller(st["env"])
-            return
-        if st["error"]:
-            self._fail(f"среда WebView2: {st['error']}")
-            return
-        if st["task"] is None:
-            try:
-                profile = _warm_cache_path("webview2_profile")
-                profile.mkdir(parents=True, exist_ok=True)
-                _opts = None
-                try:
-                    from Microsoft.Web.WebView2.Core import CoreWebView2EnvironmentOptions
-
-                    _opts = CoreWebView2EnvironmentOptions()
-                    _opts.AdditionalBrowserArguments = "--disable-gpu"
-                except Exception as e:
-                    self._diag(f"опции среды WebView2 (--disable-gpu) недоступны: {e}", bad=True)
-                st["task"] = _WV_RUNTIME["env_cls"].CreateAsync(None, str(profile), _opts)
-                if _opts is not None:
-                    self._diag("среда WebView2: аргумент --disable-gpu задан")
-            except Exception as e:
-                st["error"] = f"CreateAsync: {e}"
-                self._fail(f"среда WebView2: {st['error']}")
-                return
-        task = st["task"]
-        try:
-            done = bool(task.IsCompleted)
-        except Exception as e:
-            self._fail(f"среда WebView2 (проверка задачи): {e}")
-            return
-        if done:
-            exc = None
-            try:
-                exc = task.Exception
-            except Exception:
-                exc = None
-            if exc is not None:
-                st["error"] = str(exc)
-                self._fail(f"среда WebView2: {exc}")
-                return
-            st["env"] = task.Result
-            _wv_log("среда WebView2 создана")
-            self._diag("среда WebView2 создана; создаю контроллер…")
-            self._start_controller(st["env"])
-            return
-        if time.time() > self._deadline:
-            st["error"] = "таймаут 30 c"
-            self._fail("среда WebView2: таймаут создания (30 c)")
-            return
-        self._poll_after = self.app.after(120, self._poll_env)
-
-    def _start_controller(self, env):
-        if self._failed or self._controller is not None:
-            return
-        try:
-            hwnd = int(self.host.winfo_id())
-        except Exception as e:
-            self._fail(f"HWND слота телефона: {e}")
-            return
-        try:
-            from System import IntPtr as _IntPtr
-
-            _hwnd_arg = _IntPtr(hwnd)
-        except Exception:
-            _hwnd_arg = hwnd
-        self._diag(f"HWND слота получен ({hwnd}; аргумент {type(_hwnd_arg).__name__}); создаю контроллер WebView2…")
-        try:
-            self._ctrl_task = env.CreateCoreWebView2ControllerAsync(_hwnd_arg)
-        except Exception as e:
-            self._fail(f"создание контроллера WebView2: {e}")
-            return
-        self._deadline = time.time() + 30
-        self._poll_controller()
-
-    def _poll_controller(self):
-        if self._failed:
-            return
-        task = self._ctrl_task
-        if task is None:
-            return
-        try:
-            done = bool(task.IsCompleted)
-        except Exception as e:
-            self._fail(f"контроллер WebView2 (проверка задачи): {e}")
-            return
-        if done:
-            exc = None
-            try:
-                exc = task.Exception
-            except Exception:
-                exc = None
-            if exc is not None:
-                self._fail(f"контроллер WebView2: {exc}")
-                return
-            self._on_controller(task.Result)
-            return
-        if time.time() > self._deadline:
-            self._fail("контроллер WebView2: таймаут создания (30 c)")
-            return
-        self._poll_after = self.app.after(120, self._poll_controller)
-
-    def _wv_subscribe(self, obj, event_name, handler, delegate_type_names=()):
-        """Subscribe with an EXPLICITLY KEPT delegate object.
-
-        pythonnet event delegates whose managed wrapper gets garbage-collected
-        crash the process (access violation) when the native side fires the
-        event. The delegate (and the bound handler) are stored on self for the
-        phone's whole lifetime, so they can never be collected.
-        """
-        _delegate = None
-        for _tn in delegate_type_names:
-            try:
-                _tmod = __import__("Microsoft.Web.WebView2.Core", fromlist=[_tn])
-                _delegate = getattr(_tmod, _tn)(handler)
-                break
-            except Exception:
-                _delegate = None
-        if _delegate is None:
-            _delegate = handler
-        self._event_delegates.append(_delegate)
-        if _delegate is not handler:
-            self._event_delegates.append(handler)
-        try:
-            _ev = getattr(obj, event_name)
-            _ev += _delegate
-            self._diag(f"событие {event_name} подписано (делегат сохранён от GC)")
-            return True
-        except Exception as e:
-            self._diag(f"событие {event_name} не подписано: {e}", bad=True)
-            return False
-
-    def _on_controller(self, controller):
-        try:
-            self._controller = controller
-            core = controller.CoreWebView2
-            self._core = core
-            self._diag("контроллер WebView2 создан")
-            try:
-                controller.IsVisible = True
-            except Exception:
-                pass
-            try:
-                core.Settings.IsWebMessageEnabled = True
-            except Exception:
-                pass
-            kind = _WV_RUNTIME["kind_cls"]
-            webroot = _phone_web.ensure_webroot()
-            media_root = _warm_cache_path("")
-            core.SetVirtualHostNameToFolderMapping("app.local", str(webroot), kind.Allow)
-            core.SetVirtualHostNameToFolderMapping("media.local", str(media_root), kind.Allow)
-            # v1.2.6 (crash hunt): NO NavigationCompleted / DOMContentLoaded /
-            # WebMessageReceived subscriptions and NO JS hook. v1.2.5 died
-            # right after the first Navigate — the prime suspect is a pythonnet
-            # delegate collected by GC before the first event fired. Only the
-            # two process-failure events stay, with kept-alive delegates:
-            # BrowserProcessExited belongs to the ENVIRONMENT, ProcessFailed
-            # belongs to CoreWebView2. Navigation is sequenced by Tk timers.
-            _env = _WV_ENV_STATE.get("env")
-            if _env is not None:
-                self._wv_subscribe(_env, "BrowserProcessExited", self._on_browser_exited,
-                                   ("CoreWebView2BrowserProcessExitedEventHandler", "CoreWebView2BrowserExitedEventHandler"))
-            self._wv_subscribe(core, "ProcessFailed", self._on_process_failed,
-                               ("CoreWebView2ProcessFailedEventHandler",))
-            try:
-                self._rect_cls = type(controller.Bounds)
-            except Exception:
-                self._rect_cls = None
-            self._do_resize()
-            self._nav_stage = "test"
-            core.Navigate("https://app.local/test.html")
-            self._diag("открываю ТЕСТОВУЮ страницу (test.html)…")
-            self._ready = True
-            if self._pending is not None:
-                self._push(self._pending)
-            try:
-                self._nav_after = self.app.after(1500, self._advance_to_phone)
-            except Exception:
-                pass
-        except Exception as e:
-            self._fail(f"инициализация страницы телефона: {e}")
-
-    def _advance_to_phone(self):
-        # Timed sequencing (no navigation events): the test page had ~1.5 s.
-        self._nav_after = None
-        if self._failed or self._nav_stage == "phone":
-            return
-        self._test_ok = True
-        self._nav_stage = "phone"
-        self._last_json = None
-        self._diag("открываю страницу телефона (phone.html)…")
-        try:
-            self._core.Navigate("https://app.local/phone.html")
-        except Exception as e:
-            self._fail(f"Navigate на страницу телефона: {e}")
-            return
-        try:
-            self._nav_after2 = self.app.after(1200, self._after_phone_nav)
-        except Exception:
-            pass
-
-    def _after_phone_nav(self):
-        self._nav_after2 = None
-        if self._failed:
-            return
-        self._last_json = None
-        try:
-            if self._controller is not None:
-                self._controller.IsVisible = True
-        except Exception:
-            pass
-        self._schedule_resize()
-        if self._pending is not None:
-            self._push(self._pending)
-        self._diag("страница телефона открыта (навигация по таймеру, без событий)")
-
-    def _on_browser_exited(self, sender, args):
-        self._diag("Браузерный процесс WebView2 завершился (среда)", bad=True)
-
-    def _on_process_failed(self, sender, args):
-        try:
-            kind = str(args.ExitKind)
-        except Exception:
-            kind = "?"
-        try:
-            reason = str(args.Reason)
-        except Exception:
-            reason = "?"
-        self._diag(f"Процесс страницы упал (ProcessFailed): kind={kind} reason={reason}", bad=True)
-
-    def set_state(self, payload):
-        if self._failed or payload is None:
-            return
-        if not self._ready:
-            self._pending = payload
-            return
-        self._push(payload)
-
-    def _push(self, payload):
-        try:
-            import json as _json
-
-            text = _json.dumps(payload, ensure_ascii=False)
-        except Exception:
-            return
-        if text == self._last_json:
-            return
-        self._last_json = text
-        try:
-            self._core.PostWebMessageAsJson(text)
-        except Exception as e:
-            self._fail(f"отправка состояния на страницу: {e}")
-
-    def set_visible(self, visible):
-        if self._controller is None or self._failed:
-            return
-        try:
-            self._controller.IsVisible = bool(visible)
-        except Exception:
-            pass
-        if visible:
-            self._schedule_resize()
-
-    def _schedule_resize(self):
-        if self._resize_after is not None:
-            try:
-                self.app.after_cancel(self._resize_after)
-            except Exception:
-                pass
-            self._resize_after = None
-        try:
-            self._resize_after = self.app.after(60, self._do_resize)
-        except Exception:
-            pass
-
-    def _do_resize(self):
-        self._resize_after = None
-        if self._controller is None or self._failed:
-            return
-        try:
-            import ctypes
-
-            class _RECT(ctypes.Structure):
-                _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                            ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-            rect = _RECT()
-            if not ctypes.windll.user32.GetClientRect(int(self.host.winfo_id()), ctypes.byref(rect)):
-                return
-            w = max(10, int(rect.right - rect.left))
-            h = max(10, int(rect.bottom - rect.top))
-            rect_cls = self._rect_cls or _WV_RUNTIME.get("Rectangle")
-            if rect_cls is None:
-                try:
-                    rect_cls = type(self._controller.Bounds)
-                except Exception:
-                    rect_cls = None
-            if rect_cls is None:
-                try:
-                    from System.Drawing import Rectangle as rect_cls
-
-                    _WV_RUNTIME["Rectangle"] = rect_cls
-                except Exception:
-                    return
-            self._rect_cls = rect_cls
-            self._controller.Bounds = rect_cls(0, 0, w, h)
-            _bounds = (w, h)
-            if _bounds != self._last_bounds_logged:
-                self._last_bounds_logged = _bounds
-                try:
-                    _rb = str(self._controller.Bounds)
-                except Exception:
-                    _rb = "?"
-                self._diag(f"контроллер WebView2: размер {w}x{h} (Bounds={_rb})")
-        except Exception:
-            pass  # transient during layout; the next Configure retries
-
-    def destroy(self):
-        for _attr in ("_nav_after", "_nav_after2"):
-            _aid = getattr(self, _attr, None)
-            if _aid is not None:
-                try:
-                    self.app.after_cancel(_aid)
-                except Exception:
-                    pass
-                setattr(self, _attr, None)
-        try:
-            if self._controller is not None:
-                self._controller.Close()
-        except Exception:
-            pass
-        self._controller = None
-        self._core = None
-        self._ready = False
-
-
-
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -1944,16 +1420,6 @@ class App(ctk.CTk):
             self._acc_pending_sub = "ai"
             key = "accounts"
         self.current_tab = key
-        try:
-            _phones0 = (getattr(self, "_warm_phones", []) or [{}])[0]
-            _wv = _phones0.get("webview_phone") if isinstance(_phones0, dict) else None
-        except Exception:
-            _wv = None
-        if _wv is not None:
-            try:
-                _wv.set_visible(key == "warmup")
-            except Exception:
-                pass
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
         self._show_embedded_frame(key)
@@ -3627,14 +3093,6 @@ class App(ctk.CTk):
         name.pack(side="left", padx=(6, 0))
         status = ctk.CTkLabel(cap, text="", font=("Segoe UI", 11), text_color=MUTED, anchor="w")
         status.pack(side="left", padx=8)
-        werr = ctk.CTkLabel(content, text="", font=("Segoe UI", 9), text_color=BAD, anchor="w", wraplength=300)
-        _diag_lines = getattr(self, "_warm_webview_diag_lines", []) or []
-        _fail_reason = getattr(self, "_warm_webview_fail_reason", "")
-        if _diag_lines:
-            werr.configure(text="\n".join(_diag_lines))
-        elif _fail_reason:
-            werr.configure(text=f"⚠ WebView2 не запустился: {_fail_reason[:170]}")
-        werr.pack(fill="x", padx=4, pady=(0, 2))
         cp = _WarmPhoneCanvas(self, content, width=254, height=532)
         cp.canvas.pack(pady=(0, 2))
         try:
@@ -3647,7 +3105,7 @@ class App(ctk.CTk):
         timer.pack(fill="x", padx=4, pady=(0, 2))
         proxy_l = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w", wraplength=300)
         proxy_l.pack(fill="x", padx=4, pady=(0, 4))
-        return {"canvas_phone": cp, "webview_error": werr, "dot": dot, "name": name, "status": status,
+        return {"canvas_phone": cp, "dot": dot, "name": name, "status": status,
                 "current": current, "timer": timer, "proxy": proxy_l}
 
     def _warm_slot_caption(self, w, a, screens, acc_logs):
@@ -3710,157 +3168,35 @@ class App(ctk.CTk):
         if scr and not getattr(self, "_warm_demo_on", False):
             w["canvas_phone"].set_state(scr)
 
-    def _warm_render_webview_slot(self, w, a, screens, acc_logs):
-        self._warm_slot_caption(w, a, screens, acc_logs)
-        scr = (screens or {}).get(str(a.get("id"))) if screens else None
-        if scr and not getattr(self, "_warm_demo_on", False):
-            w["webview_phone"].set_state(_phone_web.state_for_js(scr))
+    def _warm_open_live(self):
+        """Open the web-panel live warmup phones (HTML + SSE) in the browser.
 
-    def _warm_webview_diag(self, msg, w=None, bad=False):
-        """Diagnostics line -> webview.log + the label under the phone (last 5 lines)."""
-        try:
-            lines = getattr(self, "_warm_webview_diag_lines", None)
-            if lines is None:
-                lines = self._warm_webview_diag_lines = []
-        except Exception:
-            lines = []
-        lines.append(f"{time.strftime('%H:%M:%S')} {msg}")
-        del lines[:-5]
-        _wv_log(str(msg))
-        targets = []
-        if w is not None:
-            targets.append(w)
-        try:
-            _phones0 = (getattr(self, "_warm_phones", []) or [{}])[0]
-            if isinstance(_phones0, dict) and _phones0 not in targets:
-                targets.append(_phones0)
-        except Exception:
-            pass
-        text = "\n".join(lines)
-        col = BAD if (bad or "ОШИБКА" in text) else MUTED
-        for tw in targets:
-            try:
-                lab = tw.get("webview_error")
-                if lab is not None:
-                    lab.configure(text=text, text_color=col)
-            except Exception:
-                pass
-
-    def _warm_webview_failed(self, reason, w=None):
-        """WebView2 failure must be VISIBLE: log file + toast + in-slot error label."""
-        reason = str(reason or "неизвестная ошибка")[:300]
-        try:
-            self._warm_webview_fail_reason = reason
-        except Exception:
-            pass
-        _wv_log(f"WebView2: {reason}")
-        try:
-            print(f"[warmup] WebView2 не запустился: {reason}")
-        except Exception:
-            pass
-        self._warm_webview_diag(f"ОШИБКА: {reason}", w, bad=True)
-        try:
-            self.toast(f"⚠ WebView2: {reason[:120]}", BAD)
-        except Exception:
-            pass
-
-    def _warm_build_webview_slot(self, content):
-        """Slot 0: caption + WebView2 phone (HTML chat list) + under-phone lines.
-
-        The .NET runtime is loaded BEFORE any widget is packed, so a sync
-        failure leaves no half-built black host behind (the v1.2.0 screenshot
-        bug). The phone keeps its fixed 9:19.5 size, centered in the slot.
-        Raises on early (sync) startup failure — caller logs the reason and
-        falls back to the Canvas phone; async failures land in
-        _warm_webview_failed and stay visible under the phone.
+        The embedded panel server runs on 127.0.0.1 and requires the same
+        login/token as the panel itself; the token is passed in the query so
+        the desktop user lands straight on the phones page.
         """
-        _wv_load_runtime()
-        cap = ctk.CTkFrame(content, fg_color="transparent")
-        cap.pack(fill="x", padx=4, pady=(0, 3))
-        dot = ctk.CTkLabel(cap, text="●", font=("Segoe UI", 13), text_color=MUTED)
-        dot.pack(side="left")
-        name = ctk.CTkLabel(cap, text="—", font=("Segoe UI Semibold", 13), text_color=TEXT, anchor="w")
-        name.pack(side="left", padx=(6, 0))
-        status = ctk.CTkLabel(cap, text="", font=("Segoe UI", 11), text_color=MUTED, anchor="w")
-        status.pack(side="left", padx=8)
         try:
-            cap.bind("<Button-1>", lambda e: self._warm_phone_click(0))
-        except Exception:
-            pass
-        host = ctk.CTkFrame(content, fg_color="#000000", corner_radius=16, border_width=1,
-                            border_color="#263554", width=272, height=590)
-        host.pack(pady=(0, 2))
-        err = ctk.CTkLabel(content, text="", font=("Segoe UI", 9), text_color=MUTED, anchor="w", wraplength=300)
-        err.pack(fill="x", padx=4, pady=(0, 2))
-        current = ctk.CTkLabel(content, text="", font=("Segoe UI", 11), text_color=TEXT, anchor="w", wraplength=300)
-        current.pack(fill="x", padx=4, pady=(5, 0))
-        timer = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
-        timer.pack(fill="x", padx=4, pady=(0, 2))
-        proxy_l = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w", wraplength=300)
-        proxy_l.pack(fill="x", padx=4, pady=(0, 4))
-        wv = _WarmWebViewPhone(self, host)
-        w = {"webview_phone": wv, "webview_error": err, "dot": dot, "name": name, "status": status,
-             "current": current, "timer": timer, "proxy": proxy_l}
-        wv._slot_w = w
-        try:
-            wv.start()
-        except Exception:
+            base = ""
             try:
-                wv.destroy()
+                base = str(getattr(self.api, "server", "") or "")
             except Exception:
-                pass
-            for _wd in (cap, host, err, current, timer, proxy_l):
-                try:
-                    _wd.destroy()
-                except Exception:
-                    pass
-            raise
-        return w
-
-    def _warm_demo_toggle_webview(self, wv):
-        """Slice ДЕМО for the webview phone: fake dialog list + tap highlight (step 2 will play chat too)."""
-        if getattr(self, "_warm_demo_on", False):
-            self._warm_demo_on = False
-            self._warm_demo_token = getattr(self, "_warm_demo_token", 0) + 1
-            scr = None
+                base = ""
+            if not base:
+                base = SERVER_URL
+            tok = ""
             try:
-                aid0 = (getattr(self, "_warm_slot_ids", {}) or {}).get(0)
-                scr = (getattr(self, "_warm_screens", {}) or {}).get(str(aid0)) if aid0 else None
+                tok = str(getattr(self.api, "token", "") or "")
             except Exception:
-                scr = None
-            wv.set_state(_phone_web.state_for_js(scr))
-            self.toast("ДЕМО выключено — снова настоящие данные", OK)
-            return
-        self._warm_demo_on = True
-        self._warm_demo_token = getattr(self, "_warm_demo_token", 0) + 1
-        tok = self._warm_demo_token
-        demo_dialogs = [
-            {"id": 900001, "title": "ДЕМО · Группа тестировщиков", "photo": "", "initials": "ДЕ",
-             "unread": 2, "pinned": False, "muted": False, "verified": False,
-             "last_text": "А теперь напишу сообщение…", "last_time": "12:03", "last_out": False, "last_read": False},
-            {"id": 900002, "title": "ДЕМО · Канал новостей", "photo": "", "initials": "ДК",
-             "unread": 5, "pinned": True, "muted": True, "verified": True,
-             "last_text": "главное за день", "last_time": "11:15", "last_out": False, "last_read": False},
-            {"id": 900003, "title": "Избранное", "photo": "", "initials": "★",
-             "unread": 0, "pinned": False, "muted": False, "verified": False,
-             "last_text": "заметка", "last_time": "11:40", "last_out": True, "last_read": True},
-        ]
-        wv.set_state({"kind": "list", "demo": True, "dialogs": demo_dialogs})
-
-        def _tap():
-            if getattr(self, "_warm_demo_on", False) and getattr(self, "_warm_demo_token", 0) == tok:
-                wv.set_state({"kind": "list", "demo": True, "dialogs": demo_dialogs, "tap": 0})
-
-        self.after(900, _tap)
-        self.toast("ДЕМО телефона: список чатов (webview)", "#f59e0b")
+                tok = ""
+            url = base.rstrip("/") + "/warmup-live" + (f"?token={tok}" if tok else "")
+            webbrowser.open(url)
+            self.toast("🌐 Живой прогрев открыт в браузере (веб-панель)", OK)
+        except Exception as e:
+            self.toast(f"Не удалось открыть живой прогрев: {e}", BAD)
 
     def _warm_demo_toggle(self):
         """ДЕМО: scripted open/scroll/type/react play on the canvas phone (no real sends)."""
         phones = getattr(self, "_warm_phones", []) or []
-        wv = phones[0].get("webview_phone") if phones else None
-        if wv is not None:
-            self._warm_demo_toggle_webview(wv)
-            return
         cp = phones[0].get("canvas_phone") if phones else None
         if cp is None:
             self.toast("Телефон ещё не построен — зайди во вкладку прогрева", BAD)
@@ -3983,13 +3319,6 @@ class App(ctk.CTk):
         holder = getattr(self, "warm_phones_frame", None)
         if holder is None:
             return
-        for _old in getattr(self, "_warm_phones", []) or []:
-            try:
-                _owv = _old.get("webview_phone") if isinstance(_old, dict) else None
-                if _owv is not None:
-                    _owv.destroy()
-            except Exception:
-                pass
         self._warm_phones = []
         for i in range(count):
             outer = ctk.CTkFrame(holder, fg_color="transparent")
@@ -3998,16 +3327,9 @@ class App(ctk.CTk):
             w = None
             if i == 0:
                 try:
-                    w = self._warm_build_webview_slot(content)
-                except Exception as exc:
-                    try:
-                        self._warm_webview_failed(exc)
-                    except Exception:
-                        pass
-                    try:
-                        w = self._warm_build_canvas_slot(content)
-                    except Exception:
-                        w = None
+                    w = self._warm_build_canvas_slot(content)
+                except Exception:
+                    w = None
             try:
                 if w is None:
                     w = self._warm_make_phone(content, wrap=185, click_idx=i)
@@ -4283,12 +3605,6 @@ class App(ctk.CTk):
                     pass
                 w["content"].pack(fill="both", expand=True)
                 w["_shown"] = "phone"
-            if w.get("webview_phone") is not None:
-                try:
-                    self._warm_render_webview_slot(w, a, screens, feed_by_acc.get(aid) or [])
-                except Exception:
-                    pass
-                continue
             if w.get("canvas_phone") is not None:
                 try:
                     self._warm_render_canvas_slot(w, a, screens, feed_by_acc.get(aid) or [])
@@ -4520,6 +3836,10 @@ class App(ctk.CTk):
         style_button(_demo_btn)
         _demo_btn.pack(side="right")
         ctk.CTkLabel(prow, text="ДЕМО", font=("Segoe UI Bold", 11), text_color="#f59e0b").pack(side="right", padx=(0, 6))
+        _live_btn = ctk.CTkButton(prow, text="🌐 Открыть живой прогрев", width=230, height=32, corner_radius=9,
+                                  command=self._warm_open_live)
+        style_button(_live_btn, primary=True)
+        _live_btn.pack(side="right", padx=(0, 8))
         self.warm_phones_frame = ctk.CTkFrame(f, fg_color="transparent")
         self.warm_phones_frame.pack(fill="x", padx=18, pady=(2, 6))
         self._warm_slot_ids: dict = {}

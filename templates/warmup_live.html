@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Живой прогрев — телефоны</title>
+<style>
+@font-face{font-family:Roboto;src:url(/static/fonts/Roboto-Regular.ttf) format('truetype');font-weight:400}
+@font-face{font-family:Roboto;src:url(/static/fonts/Roboto-Medium.ttf) format('truetype');font-weight:500}
+@font-face{font-family:Roboto;src:url(/static/fonts/Roboto-Bold.ttf) format('truetype');font-weight:700}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0b1020;color:#e8edf7;font-family:Roboto,'Segoe UI',sans-serif;min-height:100vh}
+header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid #1b2742;position:sticky;top:0;background:#0b1020dd;backdrop-filter:blur(6px);z-index:50}
+header h1{font-size:19px;font-weight:600}
+header .sub{color:#8b9bb8;font-size:13px}
+#conn{display:flex;align-items:center;gap:7px;font-size:13px;color:#8b9bb8}
+#connDot{width:10px;height:10px;border-radius:50%;background:#f59e0b}
+#connDot.on{background:#4ade80}
+.hbtn{background:#131b30;border:1px solid #263554;color:#e8edf7;border-radius:9px;padding:8px 14px;font-size:13px;cursor:pointer;font-family:inherit}
+.hbtn:hover{border-color:#22d3ee}
+.hbtn.demo-on{background:#b45309;border-color:#b45309;color:#fff}
+#phones{display:flex;flex-wrap:wrap;gap:20px;padding:20px 22px 40px}
+.slot{width:288px}
+.caption{display:flex;align-items:center;gap:7px;padding:0 4px 8px}
+.caption .dot{font-size:12px;color:#8b9bb8}
+.caption .nm{font-size:14px;font-weight:600}
+.caption .st{font-size:12px;color:#8b9bb8}
+.phone{width:288px;height:624px;border-radius:36px;border:1px solid #263554;background:#000;padding:5px;cursor:pointer;box-shadow:0 10px 34px rgba(0,0,0,.45)}
+.screen{position:relative;width:100%;height:100%;border-radius:31px;overflow:hidden;background:#1a1a1a;display:flex;flex-direction:column}
+.under{font-size:12px;color:#8b9bb8;padding:7px 4px 0;line-height:1.45}
+.under .cur{color:#e8edf7;font-size:12.5px}
+.under .bad{color:#f87171}
+/* --- in-phone chrome --- */
+.pcam{position:absolute;top:8px;left:50%;transform:translateX(-50%);width:11px;height:11px;border-radius:50%;background:#000;border:1px solid #242428;z-index:30;display:flex;align-items:center;justify-content:center}
+.pcam i{width:4px;height:4px;border-radius:50%;background:#22303f;display:block}
+.pstatus{height:27px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 15px;position:relative;z-index:20}
+.pclock{font-size:13px;font-weight:500}
+.psicons{display:flex;align-items:center;gap:5px}
+.phome{position:absolute;bottom:4px;left:50%;transform:translateX(-50%);width:132px;height:4px;border-radius:2px;background:#6e6e73;z-index:25}
+.pbadge{position:absolute;top:34px;right:10px;background:#b45309;color:#fff;font-size:11px;font-weight:700;border-radius:999px;padding:4px 11px;z-index:40}
+/* --- chat list --- */
+.pheader{flex:none;padding:7px 16px 4px;display:flex;align-items:flex-start}
+.pheader h1{font-size:21px;font-weight:500;flex:1}
+.pheader .hic{display:flex;gap:14px;padding-top:3px}
+.psearch{flex:none;margin:8px 12px 6px;height:38px;border-radius:999px;background:#2b2b2d;display:flex;align-items:center;padding:0 14px;gap:9px;color:#8a8a8e;font-size:15px}
+.plist{flex:1;overflow-y:auto;padding-bottom:16px;scrollbar-width:none}
+.plist::-webkit-scrollbar{display:none}
+.prow{display:flex;align-items:center;gap:11px;padding:7px 12px}
+.avatar{width:48px;height:48px;border-radius:50%;flex:none;position:relative;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:500;color:#fff;overflow:hidden}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pmain{flex:1;min-width:0}
+.pline1{display:flex;align-items:center;gap:5px}
+.pname{font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.psp{flex:1}
+.pticks{font-size:12px;letter-spacing:-2px;color:#8a8a8e}
+.pticks.read{color:#aeb9c6}
+.ptime{font-size:12px;color:#8a8a8e;white-space:nowrap}
+.pprev{font-size:14px;color:#8a8a8e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.punread{flex:none;min-width:23px;height:23px;border-radius:12px;background:#434347;color:#fff;font-size:12.5px;font-weight:500;display:flex;align-items:center;justify-content:center;padding:0 7px}
+.punread.muted{background:#333336}
+.pempty{padding:44px 28px;text-align:center;color:#8a8a8e;font-size:14px;line-height:1.55}
+.pnav{flex:none;margin:6px 8px 14px;height:58px;border-radius:29px;background:#242426;display:flex;align-items:center}
+.nitem{flex:1;display:flex;flex-direction:column;align-items:center;gap:1px;color:#9a9aa0;font-size:10.5px}
+.nitem .nico{display:flex;align-items:center;justify-content:center;width:38px;height:26px;border-radius:13px}
+.nitem.active{color:#fff}
+.nitem.active .nico{background:#45454a}
+/* --- chat screen --- */
+.cheader{flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px 8px;background:#111113;border-bottom:1px solid #1e1e20;z-index:5}
+.cheader .back{color:#fff;font-size:19px;line-height:1;padding-bottom:2px}
+.cava{width:38px;height:38px;border-radius:50%;flex:none;position:relative;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:500;color:#fff;overflow:hidden}
+.cava img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.ctitle{flex:1;min-width:0}
+.ctitle .t{font-size:15.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctitle .s{font-size:12.5px;color:#8a8a8e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctyping-sub{color:#2aabee !important}
+.cbody{flex:1;overflow-y:auto;padding:12px 10px 6px;display:flex;flex-direction:column;scrollbar-width:none}
+.cbody::-webkit-scrollbar{display:none}
+.datecap{align-self:center;background:#00000080;color:#fff;font-size:12px;border-radius:999px;padding:4px 12px;margin:8px 0 10px}
+.msgrow{display:flex;margin:1px 0}
+.msgrow.own{justify-content:flex-end}
+.bubble{max-width:78%;background:#1f1f1f;color:#fff;border-radius:13px;padding:7px 10px 5px;font-size:14.5px;line-height:1.42;position:relative;word-wrap:break-word}
+.msgrow.own .bubble{background:#2b5278}
+.bubble.last-in.out{border-bottom-right-radius:5px}
+.bubble.last-in.in{border-bottom-left-radius:5px}
+.bubble img.ph{display:block;width:100%;max-width:230px;border-radius:9px;margin-bottom:4px}
+.bmeta{display:flex;justify-content:flex-end;gap:4px;align-items:center;font-size:11px;color:#9a9aa0;margin-top:3px}
+.bmeta .tk{letter-spacing:-2px}
+.bmeta .tk.read{color:#aeb9c6}
+.react{display:inline-flex;align-items:center;gap:3px;background:#00000066;border-radius:999px;padding:2px 8px;font-size:12px;margin-top:4px}
+.ctoast{align-self:center;background:#8c1d18;color:#fff;font-size:13px;border-radius:12px;padding:8px 14px;margin:6px 0;max-width:92%;text-align:center}
+.cwait{align-self:center;background:#7c4a03;color:#fff;font-size:13px;border-radius:999px;padding:6px 14px;margin:6px 0}
+.cinput{flex:none;display:flex;align-items:center;gap:8px;padding:8px 10px 16px}
+.cinput .box{flex:1;height:42px;border-radius:21px;background:#1f1f1f;display:flex;align-items:center;padding:0 14px;color:#8a8a8e;font-size:15px;overflow:hidden;white-space:nowrap}
+.cinput .box .typed{color:#fff}
+.cinput .box .caret{display:inline-block;width:2px;height:18px;background:#2aabee;margin-left:2px;vertical-align:-3px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.cinput .sendb{width:42px;height:42px;border-radius:50%;background:#2aabee;flex:none;display:flex;align-items:center;justify-content:center}
+/* --- big phone modal --- */
+#bigOverlay{position:fixed;inset:0;background:rgba(3,6,14,.82);z-index:100;display:none;align-items:center;justify-content:center;gap:26px;padding:20px}
+#bigOverlay.open{display:flex}
+.big-phone-box{width:360px;height:780px;flex:none}
+.big-scale{width:288px;height:624px;transform:scale(1.25);transform-origin:top left}
+.big-phone-box .phone{cursor:default}
+.big-side{width:380px;max-width:42vw;display:flex;flex-direction:column;gap:12px;max-height:92vh}
+.big-side h2{font-size:17px}
+.big-side .meta{color:#8b9bb8;font-size:13px;line-height:1.5}
+.big-log{flex:1;overflow-y:auto;background:#0d1424;border:1px solid #1b2742;border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.65}
+.big-log .lt{color:#5b6b8c}
+.big-log .err{color:#f87171}
+.big-btns{display:flex;gap:9px}
+.big-btns button{flex:1}
+#bigClose{background:#131b30;border:1px solid #263554;color:#fff;border-radius:9px;padding:8px 14px;cursor:pointer;font-family:inherit}
+@media (max-width:900px){#bigOverlay.open{flex-direction:column;overflow-y:auto}.big-side{max-width:94vw;width:360px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>📱 Живой прогрев</h1>
+  <span class="sub">настоящие экраны аккаунтов · обновляется само</span>
+  <span style="flex:1"></span>
+  <span id="conn"><span id="connDot"></span><span id="connTxt">подключение…</span></span>
+  <button class="hbtn" id="demoBtn">▶ ДЕМО</button>
+  <a class="hbtn" href="/" style="text-decoration:none">Панель</a>
+</header>
+<div id="phones"></div>
+
+<div id="bigOverlay">
+  <div class="big-phone-box"><div class="big-scale" id="bigPhoneWrap"></div></div>
+  <div class="big-side">
+    <div style="display:flex;align-items:center;gap:10px">
+      <h2 id="bigTitle" style="flex:1">Телефон</h2>
+      <button id="bigClose">✕ Закрыть (Esc)</button>
+    </div>
+    <div class="meta" id="bigMeta"></div>
+    <div class="big-btns">
+      <button class="hbtn" id="bigPause">⏸ Пауза</button>
+      <button class="hbtn" id="bigResume">▶ Продолжить</button>
+      <button class="hbtn" id="bigStop">⏹ Стоп</button>
+    </div>
+    <div class="big-log" id="bigLog"></div>
+    <div class="meta">← → — другой аккаунт</div>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+var COLORS=['#e17076','#eda12f','#8e81cb','#64b35c','#2aabee','#d672c8','#5ca9e6','#e67e22'];
+var SVG_MUTE='<svg width="13" height="13" viewBox="0 0 24 24" fill="#8a8a8e"><path d="M12 3a5 5 0 0 1 5 5v4.2l1.6 2.8H5.4L7 12.2V8a5 5 0 0 1 5-5zM9.4 17h5.2a2.6 2.6 0 0 1-5.2 0z"/><path d="M4 3.5L20.5 20" stroke="#8a8a8e" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg>';
+var SVG_VER='<svg width="14" height="14" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#8a8f98"/><path d="M8 12.6l2.6 2.6L16.2 9.6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+var SVG_PIN='<svg width="12" height="12" viewBox="0 0 24 24" fill="#8a8a8e"><path d="M14.5 2.5l7 7-3.2 1.2-3.4 5.6-2.5-2.5-5.8 5.8-1.4-1.4 5.8-5.8L8.5 9.9l5.6-3.4z" transform="rotate(8 12 12)"/></svg>';
+var state={accounts:[],screens:{},logs:[]};
+var scrollPos={};
+var bigIdx=-1;
+var demoOn=false, demoTimer=null, demoScr=null;
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function mediaUrl(rel){ if(!rel) return ''; return '/api/warmup/media/'+String(rel).split('/').map(encodeURIComponent).join('/'); }
+function initialsOf(d){ if(d.initials) return String(d.initials).slice(0,2); var w=String(d.title||'?').replace('@',' ').split(/\s+/).filter(Boolean); return w.slice(0,2).map(function(x){return x.charAt(0).toUpperCase();}).join('')||'?'; }
+function avatarHTML(d,cls){ var c=COLORS[Math.abs(parseInt(d.id||0,10))%COLORS.length]; var img=d.photo?('<img alt="" src="'+esc(mediaUrl(d.photo))+'" onerror="this.remove()">'):''; return '<div class="'+cls+'" style="background:'+c+'">'+esc(initialsOf(d))+img+'</div>'; }
+function statusBarHTML(){ return '<div class="pcam"><i></i></div><div class="pstatus"><span class="pclock">--:--</span><span class="psicons">'
+ +'<svg width="16" height="12" viewBox="0 0 24 18" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M3 7a14 14 0 0 1 18 0"/><path d="M6.4 10.8a9 9 0 0 1 11.2 0"/><circle cx="12" cy="15" r="1.7" fill="#fff" stroke="none"/></svg>'
+ +'<svg width="17" height="12" viewBox="0 0 17 12" fill="#fff"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0.5" width="3" height="11.5" rx="1"/></svg>'
+ +'<svg width="25" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#8a8a8e" stroke-width="1.2"/><rect x="2.4" y="2.4" width="13" height="7.2" rx="1.8" fill="#fff"/><rect x="23.2" y="3.6" width="2.6" height="4.8" rx="1.2" fill="#8a8a8e"/></svg>'
+ +'</span></div>'; }
+function navHTML(){ var ic='<div class="nico">%s</div><span>%s</span>';
+ var chat='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M4 4h16a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 16H9.5L4 20.5V5.5A1.5 1.5 0 0 1 4 4z" transform="translate(-.5 0)"/></svg>';
+ var pers='<svg width="20" height="20" viewBox="0 0 24 24" fill="#9a9aa0"><circle cx="12" cy="8" r="3.7"/><path d="M4.8 20.4c1.2-3.8 3.9-5.7 7.2-5.7s6 1.9 7.2 5.7z"/></svg>';
+ var gear='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9a9aa0" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="3.3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/></svg>';
+ return '<div class="pnav">'
+  +'<div class="nitem active">'+ic.replace('%s',chat).replace('%s','Чаты')+'</div>'
+  +'<div class="nitem">'+ic.replace('%s',pers).replace('%s','Контакты')+'</div>'
+  +'<div class="nitem">'+ic.replace('%s',gear).replace('%s','Настройки')+'</div>'
+  +'<div class="nitem">'+ic.replace('%s',pers).replace('%s','Профиль')+'</div></div>'; }
+function listHTML(scr){
+ var rows='';
+ (scr.dialogs||[]).forEach(function(d){
+   var ticks='';
+   if(d.last_out){ ticks='<span class="pticks'+(d.last_read?' read':'')+'">'+(d.last_read?'✓✓':'✓')+'</span>'; }
+   var un=parseInt(d.unread||0,10);
+   var right='';
+   if(un>0){ right='<span class="punread'+(d.muted?' muted':'')+'">'+(un>999?'999+':un)+'</span>'; }
+   else if(d.pinned){ right=SVG_PIN; }
+   rows+='<div class="prow">'+avatarHTML(d,'avatar')+'<div class="pmain"><div class="pline1"><span class="pname">'+esc(d.title||'')+'</span>'
+     +(d.muted?SVG_MUTE:'')+(d.verified?SVG_VER:'')+'<span class="psp"></span>'+ticks+'<span class="ptime">'+esc(d.last_time||'')+'</span></div>'
+     +'<div class="pprev">'+esc(d.last_text||'')+'</div></div>'+right+'</div>';
+ });
+ var empty=rows?'':'<div class="pempty">Список чатов пуст.<br>Запустите прогрев — здесь появятся настоящие чаты аккаунта.</div>';
+ return statusBarHTML()
+  +'<div class="pheader"><h1>Telegram</h1><div class="hic">'
+  +'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9"><rect x="5" y="10.5" width="14" height="9.5" rx="2.4"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg>'
+  +'<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>'
+  +'</div></div>'
+  +'<div class="psearch"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8a8a8e" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span>Поиск</span></div>'
+  +'<div class="plist" data-scroll>'+rows+empty+'</div>'+navHTML()+(scr.demo?'<div class="pbadge">ДЕМО</div>':'')+'<div class="phome"></div>';
+}
+function dateLabel(iso){
+ if(!iso) return '';
+ var d=new Date(iso+'T00:00:00'); if(isNaN(d)) return iso;
+ var now=new Date(); var day=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+ var diff=Math.round((day-d)/86400000);
+ if(diff===0) return 'Сегодня'; if(diff===1) return 'Вчера';
+ var p=function(n){return (n<10?'0':'')+n;}; return p(d.getDate())+'.'+p(d.getMonth()+1)+'.'+d.getFullYear();
+}
+function chatHTML(scr){
+ var chat=scr.chat||{};
+ var sub=chat.subtitle||'';
+ var typing=(scr.phase==='typing');
+ if(typing) sub='печатает…';
+ var h='<div class="cheader"><span class="back">‹</span>'+avatarHTML(chat,'cava')
+   +'<div class="ctitle"><div class="t">'+esc(chat.title||'Чат')+'</div><div class="s'+(typing?' ctyping-sub':'')+'">'+esc(sub||'был(а) недавно')+'</div></div>'
+   +'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>'
+   +'<svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg></div>';
+ var msgs=scr.messages||[]; var body='';
+ if(scr.phase==='waiting' && scr.wait_seconds){ body+='<div class="cwait">⏳ Ждёт '+scr.wait_seconds+' сек (лимит Telegram)</div>'; }
+ if(scr.error){ body+='<div class="ctoast">'+esc(scr.error)+'</div>'; }
+ var prevDate='';
+ msgs.forEach(function(m,i){
+   if(m.date && m.date!==prevDate){ body+='<div class="datecap">'+esc(dateLabel(m.date))+'</div>'; prevDate=m.date; }
+   var next=msgs[i+1];
+   var lastIn=!next || !!next.out!==!!m.out || (next.date||'')!==(m.date||'');
+   var own=!!m.out;
+   var inner='';
+   if(m.photo){ inner+='<img class="ph" src="'+esc(mediaUrl(m.photo))+'" onerror="this.remove()">'; }
+   inner+='<span>'+esc(m.text||'').replace(/\n/g,'<br>')+'</span>';
+   var ticks='';
+   if(own && m.ticks){ ticks='<span class="tk'+(m.ticks>=2?' read':'')+'">'+(m.ticks>=2?'✓✓':'✓')+'</span>'; }
+   inner+='<span class="bmeta">'+esc(m.time||'')+ticks+'</span>';
+   (m.reactions||[]).forEach(function(r){ inner+='<span class="react">'+esc(r.emoji||'❤️')+' '+esc(r.count||1)+'</span>'; });
+   body+='<div class="msgrow '+(own?'own':'')+'"><div class="bubble '+(own?'out':'in')+(lastIn?' last-in':'')+'">'+inner+'</div></div>';
+ });
+ var typed=scr.typing_text||'';
+ var input='<div class="cinput"><div class="box">'+(typed?esc(typed)+'<span class="caret"></span>':'Сообщение')+'</div>'
+   +'<div class="sendb"><svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><path d="M3.4 20.4l17.8-7.5c.8-.3.8-1.5 0-1.8L3.4 3.6c-.7-.3-1.5.2-1.5 1v5.4c0 .6.4 1.1 1 1.2l10.7.8-10.7.8c-.6.1-1 .6-1 1.2v5.4c0 .8.8 1.3 1.5 1z"/></svg></div></div>';
+ return statusBarHTML()+h+'<div class="cbody" data-scroll>'+body+'</div>'+input+(scr.demo?'<div class="pbadge">ДЕМО</div>':'')+'<div class="phome"></div>';
+}
+function emptyHTML(){
+ return statusBarHTML()+'<div class="pempty" style="padding-top:150px">Нет экрана прогрева.<br>Запустите прогрев — здесь откроется настоящий телефон аккаунта.</div><div class="phome"></div>';
+}
+function phoneInnerHTML(acc,scr){
+ if(!scr) return emptyHTML();
+ if(scr.chat) return chatHTML(scr);
+ if(scr.dialogs && scr.dialogs.length) return listHTML(scr);
+ if(scr.kind==='list') return listHTML(scr);
+ if(scr.messages && scr.messages.length) return chatHTML(scr);
+ return emptyHTML();
+}
+function accStatusText(a){
+ if(a.running) return a.paused?'⏸ пауза':'● работает';
+ if(a.warm_status==='warmed') return '✅ прогрет';
+ if(a.warm_status==='warming') return 'ждёт завтра';
+ return 'не грелся';
+}
+function lastLogFor(a){
+ for(var i=0;i<state.logs.length;i++){ var lg=state.logs[i]; if(String(lg.phone||'')===String(a.phone||'') || String(lg.account_id||lg.id||'')===String(a.id)) return lg; }
+ return null;
+}
+function renderPhones(){
+ var wrap=document.getElementById('phones');
+ var oldScrolls={};
+ wrap.querySelectorAll('[data-scroll]').forEach(function(el){ oldScrolls[el.getAttribute('data-scroll')+':'+el.closest('.slot').getAttribute('data-acc')]=el.scrollTop; });
+ var wasEmpty=!wrap.children.length;
+ if(wasEmpty || (state.accounts||[]).length!==wrap.querySelectorAll('.slot').length){
+   wrap.innerHTML='';
+   (state.accounts||[]).slice(0,5).forEach(function(a,idx){
+     var slot=document.createElement('div'); slot.className='slot'; slot.setAttribute('data-acc',a.id);
+     slot.innerHTML='<div class="caption"><span class="dot">●</span><span class="nm"></span><span class="st"></span></div>'
+       +'<div class="phone"><div class="screen"></div></div><div class="under"></div>';
+     slot.querySelector('.nm').textContent=String(a.phone||a.id||'?');
+     slot.querySelector('.phone').addEventListener('click',function(){ openBig(idx); });
+     wrap.appendChild(slot);
+   });
+   for(var k=0;k<5-(state.accounts||[]).length && (state.accounts||[]).length<5;k++){
+     var es=document.createElement('div'); es.className='slot';
+     es.innerHTML='<div class="phone" style="display:flex;align-items:center;justify-content:center;cursor:default"><div style="text-align:center;color:#8b9bb8;font-size:14px;line-height:1.6">＋<br>Добавить аккаунт<br><span style="font-size:12px">пустой слот — аккаунт добавляется<br>во вкладке «TG-аккаунты»</span></div></div>';
+     wrap.appendChild(es);
+   }
+ }
+ (state.accounts||[]).slice(0,5).forEach(function(a,idx){
+   var slot=wrap.children[idx]; if(!slot) return;
+   slot.querySelector('.st').textContent=accStatusText(a)+' · день '+(a.day||1);
+   var scr=(demoOn&&idx===0&&demoScr)?demoScr:(state.screens[String(a.id)]||null);
+   var screenEl=slot.querySelector('.screen');
+   screenEl.innerHTML=phoneInnerHTML(a,scr);
+   var sc=screenEl.querySelector('[data-scroll]');
+   var key=sc?('s:'+a.id):null;
+   if(sc){ sc.setAttribute('data-scroll','1'); var keep=oldScrolls['1:'+a.id]; if(keep!=null) sc.scrollTop=keep; else if(scr&&scr.chat) sc.scrollTop=sc.scrollHeight; }
+   var lg=lastLogFor(a);
+   var px='';
+   if(a.proxy_host){ px='🌐 '+(a.proxy_protocol||'')+' '+a.proxy_host+':'+a.proxy_port+(a.proxy_country?' ['+a.proxy_country+']':''); }
+   else if(a.direct_ip_risk){ px='<span class="bad">⚠️ заходил с твоего IP — перезайди по QR</span>'; }
+   var cur=lg?('Сейчас/последнее: '+(lg.action||'')+' '+(lg.target||'')):'';
+   slot.querySelector('.under').innerHTML=(cur?'<div class="cur">'+esc(cur)+'</div>':'')+(px?'<div>'+esc(px)+'</div>':'');
+ });
+ tickClocks();
+ if(bigIdx>=0) renderBig(false);
+}
+function tickClocks(){
+ var d=new Date(); var p=function(n){return (n<10?'0':'')+n;};
+ var t=p(d.getHours())+':'+p(d.getMinutes());
+ document.querySelectorAll('.pclock').forEach(function(el){ el.textContent=t; });
+}
+setInterval(tickClocks,10000);
+
+function setConn(on,txt){ document.getElementById('connDot').className=on?'on':''; document.getElementById('connTxt').textContent=txt; }
+function applyState(data){
+ if(!data) return;
+ state.accounts=data.accounts||[]; state.screens=data.screens||{}; state.logs=data.logs||[];
+ renderPhones();
+}
+function fetchState(){
+ return fetch('/api/warmup/status',{headers:{'Accept':'application/json'}}).then(function(r){ return r.json(); }).then(function(d){ if(d&&d.ok!==false){ applyState(d); setConn(true,'live (опрос)'); } }).catch(function(){ setConn(false,'нет соединения'); });
+}
+var pollTimer=null;
+function startPoll(){ if(!pollTimer){ pollTimer=setInterval(fetchState,1000); } }
+function connectSSE(){
+ var es;
+ try{ es=new EventSource('/api/warmup/events'); }catch(e){ startPoll(); return; }
+ es.onmessage=function(ev){ try{ var d=JSON.parse(ev.data); applyState(d); setConn(true,'live (SSE)'); if(pollTimer){clearInterval(pollTimer);pollTimer=null;} }catch(e){} };
+ es.onerror=function(){ setConn(false,'SSE недоступен — опрос'); startPoll(); };
+}
+
+/* --- big phone --- */
+function renderBig(scrollLog){
+ if(bigIdx<0) return;
+ var a=state.accounts[bigIdx]; if(!a) return;
+ document.getElementById('bigTitle').textContent='📱 '+String(a.phone||a.id);
+ var scr=(demoOn&&bigIdx===0&&demoScr)?demoScr:(state.screens[String(a.id)]||null);
+ document.getElementById('bigPhoneWrap').innerHTML='<div class="phone"><div class="screen">'+phoneInnerHTML(a,scr)+'</div></div>';
+ var sc=document.querySelector('#bigPhoneWrap [data-scroll]'); if(sc&&scr&&scr.chat&&scrollLog!==false) sc.scrollTop=sc.scrollHeight;
+ var px=a.proxy_host?('🌐 '+(a.proxy_protocol||'')+' '+a.proxy_host+':'+a.proxy_port+(a.proxy_country?' ['+a.proxy_country+']':'')+(a.proxy_latency?' · '+a.proxy_latency+' мс':'')):'';
+ document.getElementById('bigMeta').textContent=accStatusText(a)+' · день '+(a.day||1)+' · действий: '+(a.actions||0)+(px?' · '+px:'');
+ var logs=state.logs.filter(function(lg){ return String(lg.phone||'')===String(a.phone||'')||String(lg.account_id||'')===String(a.id); });
+ document.getElementById('bigLog').innerHTML=logs.slice(0,40).map(function(lg){
+   var t=String(lg.created_at||'').slice(11,19);
+   var cls=(lg.status==='error')?' class="err"':'';
+   return '<div'+cls+'><span class="lt">'+esc(t)+'</span> '+esc(lg.action||'')+' '+esc(lg.target||'')+' '+(lg.detail?esc(lg.detail):'')+'</div>';
+ }).join('')||'<div class="lt">Журнал пуст</div>';
+ tickClocks();
+}
+function openBig(idx){ bigIdx=idx; document.getElementById('bigOverlay').classList.add('open'); renderBig(true); }
+function closeBig(){ bigIdx=-1; document.getElementById('bigOverlay').classList.remove('open'); }
+document.getElementById('bigClose').addEventListener('click',closeBig);
+document.getElementById('bigOverlay').addEventListener('click',function(e){ if(e.target.id==='bigOverlay') closeBig(); });
+function warmControl(action){
+ var a=state.accounts[bigIdx]; if(!a) return;
+ fetch('/api/warmup/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account_id:a.id,action:action})})
+  .then(function(r){return r.json();}).then(function(d){ if(d&&d.reply){ document.getElementById('bigMeta').textContent=d.reply; } fetchState(); })
+  .catch(function(){ document.getElementById('bigMeta').textContent='Ошибка запроса к серверу'; });
+}
+document.getElementById('bigPause').addEventListener('click',function(){warmControl('pause');});
+document.getElementById('bigResume').addEventListener('click',function(){warmControl('resume');});
+document.getElementById('bigStop').addEventListener('click',function(){warmControl('stop');});
+document.addEventListener('keydown',function(e){
+ if(bigIdx<0) return;
+ if(e.key==='Escape') closeBig();
+ if(e.key==='ArrowRight'&&bigIdx<state.accounts.length-1){ bigIdx++; renderBig(true); }
+ if(e.key==='ArrowLeft'&&bigIdx>0){ bigIdx--; renderBig(true); }
+});
+
+/* --- ДЕМО (local only, no server sends) --- */
+var DEMO_DIALOGS=[
+ {id:900001,title:'ДЕМО · Группа тестировщиков',photo:'',initials:'ДЕ',unread:2,pinned:false,muted:false,verified:false,last_text:'А теперь напишу сообщение…',last_time:'12:03',last_out:false,last_read:false},
+ {id:900002,title:'ДЕМО · Канал новостей',photo:'',initials:'ДК',unread:5,pinned:true,muted:true,verified:true,last_text:'главное за день',last_time:'11:15',last_out:false,last_read:false},
+ {id:900003,title:'Избранное',photo:'',initials:'★',unread:0,pinned:false,muted:false,verified:false,last_text:'заметка',last_time:'11:40',last_out:true,last_read:true}
+];
+function demoChatBase(){
+ return {kind:'chat',demo:true,phase:'reading',error:'',typing_text:'',wait_seconds:0,
+  chat:{id:900001,title:'ДЕМО · Группа тестировщиков',subtitle:'128 участников',photo:''},
+  messages:[
+   {id:1,out:false,text:'Привет! Так выглядит настоящий чат — пузыри, время, хвостики.',photo:'',time:'12:01',date:'2026-12-31',ticks:0,reactions:[{emoji:'❤️',count:1,me:false}]},
+   {id:2,out:true,text:'Вижу: чат, пузыри и время',photo:'',time:'12:02',date:'2026-12-31',ticks:2,reactions:[]}
+  ],dialogs:DEMO_DIALOGS};
+}
+function runDemo(){
+ var btn=document.getElementById('demoBtn'); btn.textContent='⏹ ДЕМО выкл'; btn.classList.add('demo-on');
+ demoScr={kind:'list',demo:true,dialogs:DEMO_DIALOGS}; renderPhones();
+ var step=0; var typeTimer=null;
+ var seq=[
+  function(){ demoScr=demoChatBase(); renderPhones(); },
+  function(){
+    var chat=demoChatBase(); chat.phase='typing'; chat.typing_text=''; demoScr=chat; renderPhones();
+    var txt='Привет! Это демо живого телефона'; var i=0;
+    typeTimer=setInterval(function(){ i++; chat.typing_text=txt.slice(0,i); renderPhones(); if(i>=txt.length){ clearInterval(typeTimer); } },85);
+  },
+  function(){ if(typeTimer) clearInterval(typeTimer); var chat=demoChatBase(); chat.messages.push({id:3,out:true,text:'Привет! Это демо живого телефона',photo:'',time:'12:03',date:'2026-12-31',ticks:2,reactions:[]}); chat.messages[0].reactions=[{emoji:'❤️',count:1,me:true}]; demoScr=chat; renderPhones(); },
+  function(){ demoScr={kind:'list',demo:true,dialogs:DEMO_DIALOGS}; renderPhones(); }
+ ];
+ demoTimer=setInterval(function(){ if(step<seq.length){ seq[step](); step++; } else { stopDemo(); } },2600);
+}
+function stopDemo(){
+ demoOn=false; demoScr=null;
+ if(demoTimer){ clearInterval(demoTimer); demoTimer=null; }
+ var btn=document.getElementById('demoBtn'); btn.textContent='▶ ДЕМО'; btn.classList.remove('demo-on');
+ renderPhones();
+}
+document.getElementById('demoBtn').addEventListener('click',function(){
+ if(demoOn){ stopDemo(); return; }
+ demoOn=true; if(!state.accounts.length){ state.accounts=[{id:0,phone:'ДЕМО-аккаунт'}]; }
+ runDemo();
+});
+
+fetchState().then(function(){ connectSSE(); });
+setInterval(tickClocks,10000); tickClocks();
+})();
+</script>
+</body>
+</html>

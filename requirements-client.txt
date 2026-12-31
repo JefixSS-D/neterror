@@ -4,5 +4,3 @@ pillow
 pyinstaller
 pyarmor
 qrcode
-pywebview
-pythonnet

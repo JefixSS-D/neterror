@@ -786,6 +786,76 @@ async def api_warmup_control(request: Request):
     return JSONResponse({"ok": False, "error": "Неизвестное действие"}, status_code=400)
 
 
+# ===== Живой прогрев в веб-панели: HTML-телефоны + SSE (v1.3.0, часть 2 плана) =====
+# Embedded desktop server binds 127.0.0.1; every route below sits behind the
+# same token auth + "warmup" permission as the rest of the panel (no OPEN_PATHS).
+
+@app.get("/warmup-live", response_class=HTMLResponse)
+async def warmup_live_page(request: Request):
+    """Live warmup phones page (the desktop Tk slot cannot paint WebView2)."""
+    if not request.state.perms.get("warmup"):
+        return HTMLResponse("<h3>Доступ к живому прогреву отключён администратором</h3>", status_code=403)
+    return templates.TemplateResponse(request, "warmup_live.html", {
+        "user": store.user_public(request.state.user),
+    })
+
+
+@app.get("/api/warmup/media/{rel:path}")
+async def api_warmup_media(request: Request, rel: str):
+    """Cached avatars/photos for the live phones (same files the exe cached)."""
+    import pathlib as _pl
+
+    from fastapi.responses import FileResponse
+
+    import warmup as _w
+
+    base = _pl.Path(_w._SCREEN_CACHE_DIR).resolve()
+    target = (base / rel).resolve()
+    if target != base and base not in target.parents:
+        return JSONResponse({"ok": False, "error": "Недопустимый путь"}, status_code=400)
+    if not target.is_file():
+        return JSONResponse({"ok": False, "error": "Файл не найден"}, status_code=404)
+    return FileResponse(str(target))
+
+
+@app.get("/api/warmup/events")
+async def api_warmup_events(request: Request):
+    """SSE stream: full /api/warmup/status payload whenever screens/logs change."""
+    import asyncio as _asyncio
+    import hashlib as _hashlib
+    import json as _json
+
+    from fastapi.responses import StreamingResponse
+
+    async def _gen():
+        last_hash = ""
+        idle = 0
+        while True:
+            try:
+                payload = await api_warmup_status(request)
+                blob = _json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+                digest = _hashlib.sha256(blob.encode("utf-8")).hexdigest()
+                if digest != last_hash:
+                    last_hash = digest
+                    idle = 0
+                    yield f"data: {blob}\n\n"
+                else:
+                    idle += 1
+                    if idle >= 30:  # ~15 s heartbeat
+                        idle = 0
+                        yield ": ping\n\n"
+            except _asyncio.CancelledError:
+                break
+            except Exception:
+                yield ": retry\n\n"  # transient DB hiccup must not kill the stream
+            await _asyncio.sleep(0.5)
+
+    return StreamingResponse(
+        _gen(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 # ===== ИИ-переписка аккаунта (вкладка «💬 ИИ-переписка» в exe) =====
 # Per-account intro text + image + conversation prompt. Saves go through
 # run_action("set_setting") so every change is audited and undoable.
