@@ -651,12 +651,22 @@ async def api_warmup_status(request: Request):
 
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("""
+        cur = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='proxies'")
+        has_px = await cur.fetchone()
+        if has_px:
+            px_cols = ("(SELECT host FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_host,"
+                       " (SELECT port FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_port,"
+                       " (SELECT protocol FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_protocol,")
+        else:
+            px_cols = "'' AS proxy_host, 0 AS proxy_port, '' AS proxy_protocol,"
+        cur = await db.execute(f"""
             SELECT a.id, a.phone, a.status AS acc_status,
                    COALESCE(w.day, 1) AS day,
                    COALESCE(w.actions_today, 0) AS actions,
                    COALESCE(w.status, 'cold') AS warm_status,
-                   w.last_action_at, w.last_full_warmup_date
+                   w.last_action_at, w.last_full_warmup_date,
+                   {px_cols}
+                   1 AS _one
             FROM accounts a LEFT JOIN warmup w ON a.id = w.account_id
             ORDER BY a.id
         """)
@@ -665,8 +675,14 @@ async def api_warmup_status(request: Request):
         logs = [dict(r) for r in await cur.fetchall()]
     import warmup as _w
 
+    running = getattr(_w, "_WARMUP_RUNNING", set()) or set()
     for a in accounts:
-        a["plan_name"] = _w.DAY_PLANS.get(int(a["day"]), _w.DAY_PLANS[7])["name"]
+        plan = _w.DAY_PLANS.get(int(a["day"]), _w.DAY_PLANS[7])
+        a["plan_name"] = plan["name"]
+        a["limit"] = plan.get("limit") or 0
+        a["running"] = int(a["id"]) in running
+        a["proxy_label"] = (f"{a.get('proxy_host')}:{a.get('proxy_port')}"
+                            if a.get("proxy_host") else "")
     phones = {a["id"]: a["phone"] for a in accounts}
     for lg in logs:
         lg["phone"] = phones.get(lg["account_id"], "?")

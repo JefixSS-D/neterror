@@ -158,6 +158,24 @@ DAY_PLANS = {
 
 # ===== ФУНКЦИИ ДЕЙСТВИЙ =====
 
+_DEAD_ENTITY_MARKERS = ("nobody is using this username", "username is unacceptable",
+                        "cannot find any entity", "no user has this username",
+                        "username invalid", "channel invalid", "chat id invalid")
+
+
+def _dead_entity(e) -> bool:
+    """True when a warmup target chat/channel simply doesn't exist any more.
+    Public lists rotate — those are expected, so they log as skip, not error."""
+    msg = str(e or "").lower()
+    if any(m in msg for m in _DEAD_ENTITY_MARKERS):
+        return True
+    try:
+        from telethon.errors import UsernameInvalidError, UsernameNotOccupiedError, UserNotFoundError
+        return isinstance(e, (UsernameInvalidError, UsernameNotOccupiedError, UserNotFoundError))
+    except Exception:
+        return False
+
+
 async def action_subscribe_random(client, account_id):
     """Подписка на случайный канал с проверкой"""
     ch = random.choice(ALL_CHANNELS)
@@ -177,7 +195,10 @@ async def action_subscribe_random(client, account_id):
         await db.log_warmup(account_id, "subscribe", f"@{ch}", "error", f"FloodWait {e.seconds}s")
         return False
     except Exception as e:
-        await db.log_warmup(account_id, "subscribe", f"@{ch}", "error", str(e))
+        if _dead_entity(e):
+            await db.log_warmup(account_id, "subscribe", f"@{ch}", "skip", "канал не найден (мёртвый из списка)")
+        else:
+            await db.log_warmup(account_id, "subscribe", f"@{ch}", "error", str(e))
         return False
 
 
@@ -191,7 +212,10 @@ async def action_join_chat(client, account_id):
         print(f"[warmup] чат @{chat} ✅")
         return True
     except Exception as e:
-        await db.log_warmup(account_id, "join_chat", f"@{chat}", "error", str(e))
+        if _dead_entity(e):
+            await db.log_warmup(account_id, "join_chat", f"@{chat}", "skip", "чат не найден (мёртвый из списка)")
+        else:
+            await db.log_warmup(account_id, "join_chat", f"@{chat}", "error", str(e))
         return False
 
 
@@ -216,7 +240,10 @@ async def action_read(client, account_id):
         await db.log_warmup(account_id, "read", f"@{ch}", "ok")
         return True
     except Exception as e:
-        await db.log_warmup(account_id, "read", f"@{ch}", "error", str(e))
+        if _dead_entity(e):
+            await db.log_warmup(account_id, "read", f"@{ch}", "skip", "канал не найден (мёртвый из списка)")
+        else:
+            await db.log_warmup(account_id, "read", f"@{ch}", "error", str(e))
         return False
 
 
@@ -237,7 +264,9 @@ async def action_react(client, account_id):
                         continue
                     seen.add(emoji)
                     try:
-                        await client.send_reaction(entity, msg.id, emoji)
+                        await client(SendReactionRequest(
+                            peer=entity, msg_id=msg.id,
+                            reaction=[ReactionEmoji(emoticon=emoji)]))
                         await db.log_warmup(account_id, "react", f"@{ch}", "ok")
                         print(f"[warmup] реакция {emoji} в @{ch}")
                         return True
@@ -248,7 +277,10 @@ async def action_react(client, account_id):
                 return False
         return False
     except Exception as e:
-        await db.log_warmup(account_id, "react", f"@{ch}", "error", str(e))
+        if _dead_entity(e):
+            await db.log_warmup(account_id, "react", f"@{ch}", "skip", "канал не найден (мёртвый из списка)")
+        else:
+            await db.log_warmup(account_id, "react", f"@{ch}", "error", str(e))
         return False
 
 
@@ -269,7 +301,10 @@ async def action_view_profile(client, account_id):
         print(f"[warmup] профиль @{target.username}")
         return True
     except Exception as e:
-        await db.log_warmup(account_id, "view_profile", "—", "error", str(e))
+        if _dead_entity(e):
+            await db.log_warmup(account_id, "view_profile", "—", "skip", "чат не найден (мёртвый из списка)")
+        else:
+            await db.log_warmup(account_id, "view_profile", "—", "error", str(e))
         return False
 
 
@@ -302,10 +337,13 @@ async def action_chat_msg(client, account_id, texts=None):
         print(f"[warmup] сообщение в @{chat}: {text}")
         return True
     except ChatWriteForbiddenError:
-        await db.log_warmup(account_id, "chat_msg", f"@{chat}", "error", "нет прав писать")
+        await db.log_warmup(account_id, "chat_msg", f"@{chat}", "skip", "нет прав писать — только чтение")
         return False
     except Exception as e:
-        await db.log_warmup(account_id, "chat_msg", f"@{chat}", "error", str(e))
+        if _dead_entity(e):
+            await db.log_warmup(account_id, "chat_msg", f"@{chat}", "skip", "чат не найден (мёртвый из списка)")
+        else:
+            await db.log_warmup(account_id, "chat_msg", f"@{chat}", "error", str(e))
         return False
 
 

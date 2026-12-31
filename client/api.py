@@ -29,6 +29,22 @@ SERVER_URL = (
 CACHE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "net_error_bot_cache"
 
 
+def plan_bulk_assign(accounts: list, proxies: list) -> list:
+    """Pairs (proxy_id, account_id): every account WITHOUT a proxy gets the
+    next free proxy from the pool, in pool order. Pure logic — the GUI just
+    executes the returned pairs (so a new login never leaks the home IP)."""
+    have = {int(p["account_id"]) for p in proxies if p.get("account_id")}
+    free = [int(p["id"]) for p in proxies if not p.get("account_id")]
+    pairs, fi = [], 0
+    for a in accounts:
+        aid = int(a["id"])
+        if aid in have or fi >= len(free):
+            continue
+        pairs.append((free[fi], aid))
+        fi += 1
+    return pairs
+
+
 def update_available(info: dict) -> bool:
     """True only when a newer release exists AND has a downloadable exe."""
     info = info or {}
@@ -115,7 +131,81 @@ def _extra_desktop_exes(target: Path) -> list:
     return out
 
 
-def _write_update_bat(new_exe: Path, target_exe: Path, extra_exes=()) -> Path:
+def _install_copies(src: Path, dests, skip=()) -> None:
+    """Best-effort immediate copies of the fresh exe (unlocked files only —
+    a running exe stays locked, the bat replaces it after exit). Results are
+    appended to install.log next to the download for diagnostics."""
+    import shutil
+
+    skip_keys = set()
+    for s in skip or ():
+        try:
+            skip_keys.add(str(Path(s).resolve()).lower())
+        except Exception:
+            pass
+    log = []
+    for d in dests:
+        d = Path(d)
+        try:
+            if str(d.resolve()).lower() in skip_keys:
+                continue
+            d.parent.mkdir(parents=True, exist_ok=True)
+            tmp = str(d) + ".newtmp"
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, d)
+            log.append(f"installed OK {d}")
+        except Exception as e:
+            log.append(f"install skip {d}: {e}")
+    try:
+        (Path(src).parent / "install.log").write_text("\n".join(log) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _ps_run(script: str, timeout: int = 25) -> str:
+    """Run a hidden PowerShell snippet; return stdout ('' on any failure)."""
+    if os.name != "nt":
+        return ""
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                            "-Command", script], capture_output=True, timeout=timeout,
+                           creationflags=flags)
+        return r.stdout.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def _shortcut_targets() -> list:
+    """Target paths of *.lnk shortcuts sitting on the Desktop (Windows)."""
+    ps = ("$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+          "$s=New-Object -COM WScript.Shell;"
+          "$d=[Environment]::GetFolderPath('Desktop');"
+          "Get-ChildItem -Path $d -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {"
+          " $t=$s.CreateShortcut($_.FullName).TargetPath; if($t){ Write-Output $t } }")
+    return [ln.strip() for ln in _ps_run(ps).splitlines() if ln.strip()]
+
+
+def _ensure_desktop_shortcut(canonical: Path) -> None:
+    """Point every net_error Desktop shortcut at the canonical exe and make
+    sure a «NetError» shortcut exists — double-clicking the Desktop icon must
+    always launch the fresh build, wherever the old file used to live."""
+    tgt = str(canonical).replace("'", "''")
+    ps = ("$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+          "$s=New-Object -COM WScript.Shell;"
+          f"$t='{tgt}';"
+          "$d=[Environment]::GetFolderPath('Desktop');"
+          "Get-ChildItem -Path $d -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {"
+          " $sc=$s.CreateShortcut($_.FullName);"
+          " if([IO.Path]::GetFileName($sc.TargetPath) -like 'net_error*')"
+          "{ $sc.TargetPath=$t; $sc.WorkingDirectory=[IO.Path]::GetDirectoryName($t); $sc.Save() } };"
+          "$main=Join-Path $d 'NetError.lnk';"
+          "if(-not (Test-Path $main)){ $sc=$s.CreateShortcut($main); $sc.TargetPath=$t;"
+          " $sc.WorkingDirectory=[IO.Path]::GetDirectoryName($t); $sc.Save() }")
+    _ps_run(ps)
+
+
+def _write_update_bat(new_exe: Path, target_exe: Path, extra_exes=(), relaunch_exe=None) -> Path:
     """Small Windows updater (hidden console, log next to the bat).
 
     Sequence:
@@ -192,6 +282,13 @@ def _write_update_bat(new_exe: Path, target_exe: Path, extra_exes=()) -> Path:
         'del "%~f0"',
         "",
     ]
+    if relaunch_exe:
+        # Relaunch the canonical copy (kept in AppData) instead of the file
+        # that was just replaced in place — guarantees the NEW build starts
+        # even when the launched file lived somewhere exotic (shortcut etc).
+        lines = [('start "" "%RUN%"' if l == 'start "" "%DST%"' else l) for l in lines]
+        di = lines.index(f'set "DST={target_exe}"') + 1
+        lines.insert(di, f'set "RUN={relaunch_exe}"')
     extras = [Path(p) for p in (extra_exes or [])]
     if extras:
         # Refresh other copies (e.g. the exe on the Desktop) right after the
@@ -593,9 +690,42 @@ class ClientAPI:
     def apply_update(self, downloaded: Path) -> None:
         if not is_frozen():
             raise RuntimeError("Замена exe работает только в собранной версии (.exe), а не в dev-режиме.")
+        from core.paths import DATA_DIR
+
+        downloaded = Path(downloaded).resolve()
         target = Path(sys.executable).resolve()
-        extras = _extra_desktop_exes(target)
-        bat = _write_update_bat(Path(downloaded).resolve(), target, extras)
+        canonical = (DATA_DIR / "net_error_bot.exe").resolve()
+        extras = list(_extra_desktop_exes(target))
+        seen = {str(target).lower(), str(canonical).lower()}
+        try:
+            seen.add(str(target.resolve()).lower())
+            seen.add(str(canonical.resolve()).lower())
+        except Exception:
+            pass
+        # Files that Desktop shortcuts point at (old Downloads copies etc.)
+        for raw in _shortcut_targets():
+            rp = Path(raw)
+            if rp.suffix.lower() != ".exe" or not rp.name.lower().startswith("net_error"):
+                continue
+            try:
+                key = str(rp.resolve()).lower()
+            except Exception:
+                key = str(rp).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            extras.append(rp)
+        if str(canonical) not in seen:
+            extras.append(canonical)
+        # 1) Immediate Python-side copies to everything that is not locked
+        #    (canonical AppData copy, Desktop files, shortcut targets).
+        _install_copies(downloaded, [canonical] + extras, skip={target})
+        # 2) Desktop shortcuts -> canonical fresh exe (+ create «NetError»).
+        _ensure_desktop_shortcut(canonical)
+        # 3) Bat replaces the RUNNING exe after exit, refreshes all extras,
+        #    then relaunches the canonical copy.
+        bat = _write_update_bat(downloaded, target, extras,
+                                relaunch_exe=canonical if canonical.exists() else None)
         flags = 0
         if os.name == "nt":
             # CREATE_NO_WINDOW: the bat AND its helper exes (timeout etc.)

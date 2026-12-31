@@ -20,7 +20,7 @@ try:
 except ImportError:
     raise SystemExit("Для запуска GUI нужен customtkinter: pip install customtkinter pillow")
 
-from client.api import ClientAPI, SERVER_URL, update_available
+from client.api import ClientAPI, SERVER_URL, plan_bulk_assign, update_available
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -467,6 +467,7 @@ class App(ctk.CTk):
             ("__sep2", "АККАУНТЫ"),
             ("accounts", "📱  TG-аккаунты"),
             ("warmup", "🔥  Прогрев"),
+            ("proxies_top", "🌐  Прокси"),
             ("campaigns", "📣  Рассылка"),
             ("parsing", "🔎  Парсинг и чаты"),
             ("__sep3", "СИСТЕМА"),
@@ -642,10 +643,10 @@ class App(ctk.CTk):
         "dashboard": "_dash_refresh", "accounts": "_acc_on_show",
         "warmup": "_warm_refresh", "campaigns": "_camp_refresh_list",
         "parsing": "_parse_refresh", "bot": "refresh_bot_status",
-        "monitor": "_mon_refresh_all",
+        "monitor": "_mon_refresh_all", "proxies_top": "_ptx_refresh",
     }
     _REBUILD_ON_SHOW = {"users"}  # toggling a user calls show_tab to refresh the list
-    _WRAP_SCROLL_TABS = {"dashboard"}  # stack tabs wrapped in a scrollable frame
+    _WRAP_SCROLL_TABS = {"dashboard", "proxies_top"}  # stack tabs wrapped in a scrollable frame
 
     def show_tab(self, key: str):
         self._acc_poll_token = getattr(self, "_acc_poll_token", 0) + 1  # stop account-login polling
@@ -1872,10 +1873,422 @@ class App(ctk.CTk):
     # ------------------------------------------------------------------
     # WARMUP / CAMPAIGNS / PARSING
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # 🌐 Прокси (верхний уровень): контроль IP каждого аккаунта
+    # ------------------------------------------------------------------
+    def tab_proxies_top(self):
+        f = self.content
+        ctk.CTkLabel(f, text="🌐 Прокси — контроль IP", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
+        ctk.CTkLabel(f, text="Каждый аккаунт должен ходить в Telegram через СВОЙ прокси. Аккаунт без прокси при входе и прогреве светит твой реальный домашний IP — такие аккаунты подсвечены красным, их надо закрыть прокси в один клик.", font=("Segoe UI", 12), text_color=MUTED, wraplength=950, justify="left").pack(anchor="w", padx=22)
+        self.lbl_ptx_summary = ctk.CTkLabel(f, text="Загрузка…", font=("Segoe UI Semibold", 13), text_color=TEXT)
+        self.lbl_ptx_summary.pack(anchor="w", padx=22, pady=(12, 2))
+        brow = ctk.CTkFrame(f, fg_color="transparent")
+        brow.pack(fill="x", padx=22, pady=(4, 6))
+        b_bulk = ctk.CTkButton(brow, text="🛡 Всем без прокси — назначить свободные", width=340, height=40, corner_radius=10, command=self._ptx_bulk)
+        style_button(b_bulk, primary=True)
+        b_bulk.pack(side="left", padx=(0, 8))
+        b_chk = ctk.CTkButton(brow, text="🔍 Проверить все прокси", width=220, height=40, corner_radius=10, command=lambda: self._ptx_check(None))
+        style_button(b_chk)
+        b_chk.pack(side="left", padx=(0, 8))
+        b_ref = ctk.CTkButton(brow, text="♻ Обновить", width=140, height=40, corner_radius=10, command=self._ptx_refresh)
+        style_button(b_ref)
+        b_ref.pack(side="left")
+        self.lbl_ptx_warn = ctk.CTkLabel(f, text="", font=("Segoe UI Semibold", 12), text_color=BAD, justify="left")
+        self.lbl_ptx_warn.pack(anchor="w", padx=22, pady=(0, 4))
+        ctk.CTkLabel(f, text="👤 Аккаунты и их прокси", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(anchor="w", padx=22, pady=(8, 4))
+        self.ptx_acc_frame = ctk.CTkFrame(f, fg_color="transparent")
+        self.ptx_acc_frame.pack(fill="x", padx=22, pady=(0, 6))
+        ctk.CTkLabel(f, text="📡 Пул прокси (серверы)", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(anchor="w", padx=22, pady=(8, 4))
+        self.ptx_pool_frame = ctk.CTkFrame(f, fg_color="transparent")
+        self.ptx_pool_frame.pack(fill="x", padx=22, pady=(0, 6))
+        form = ctk.CTkFrame(f, fg_color=CARD, corner_radius=14, border_width=1, border_color="#263554")
+        form.pack(fill="x", padx=22, pady=(12, 6))
+        ctk.CTkLabel(form, text="➕ Добавить прокси вручную или спарсить список", font=("Segoe UI Bold", 14), text_color=TEXT).pack(anchor="w", padx=16, pady=(12, 6))
+        row1 = ctk.CTkFrame(form, fg_color="transparent")
+        row1.pack(fill="x", padx=16, pady=(0, 6))
+        self.ptx_proto_menu = ctk.CTkOptionMenu(row1, values=["MTProto", "SOCKS5"], width=150, height=38, corner_radius=9)
+        self.ptx_proto_menu.pack(side="left", padx=(0, 8))
+        self.e_ptx_host = ctk.CTkEntry(row1, placeholder_text="Хост / IP, напр. 1.2.3.4", height=38, corner_radius=9)
+        enable_paste(self.e_ptx_host)
+        self.e_ptx_host.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.e_ptx_port = ctk.CTkEntry(row1, placeholder_text="Порт", width=110, height=38, corner_radius=9)
+        enable_paste(self.e_ptx_port)
+        self.e_ptx_port.pack(side="left")
+        row2 = ctk.CTkFrame(form, fg_color="transparent")
+        row2.pack(fill="x", padx=16, pady=(0, 8))
+        self.e_ptx_secret = ctk.CTkEntry(row2, placeholder_text="Секрет MTProto (для SOCKS5 — логин)", height=38, corner_radius=9)
+        enable_paste(self.e_ptx_secret)
+        self.e_ptx_secret.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.e_ptx_pass = ctk.CTkEntry(row2, placeholder_text="Пароль (только SOCKS5)", height=38, corner_radius=9)
+        enable_paste(self.e_ptx_pass)
+        self.e_ptx_pass.pack(side="left", fill="x", expand=True)
+        b_add = ctk.CTkButton(form, text="➕ Добавить прокси", height=40, corner_radius=10, command=self._ptx_add)
+        style_button(b_add, primary=True)
+        b_add.pack(fill="x", padx=16, pady=(2, 10))
+        srow = ctk.CTkFrame(form, fg_color="transparent")
+        srow.pack(fill="x", padx=16, pady=(0, 14))
+        self.e_ptx_site = ctk.CTkEntry(srow, placeholder_text="Сайт со списком прокси (найдёт tg://proxy, t.me/proxy, host:port)", height=38, corner_radius=9)
+        enable_paste(self.e_ptx_site)
+        self.e_ptx_site.insert(0, "https://tgproxy.pink/")
+        self.e_ptx_site.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        b_parse = ctk.CTkButton(srow, text="🌐 Спарсить сайт", width=170, height=38, corner_radius=10, command=self._ptx_parse)
+        style_button(b_parse)
+        b_parse.pack(side="left", padx=(0, 8))
+        b_preset = ctk.CTkButton(srow, text="🌐 tgproxy.pink", width=150, height=38, corner_radius=10,
+                                 command=lambda: self._ptx_parse_preset("https://tgproxy.pink/"))
+        style_button(b_preset, primary=True)
+        b_preset.pack(side="left")
+        self._ptx_refresh()
+
+    def _ptx_refresh(self):
+        def work():
+            px = self.api.proxies_list()
+            ws = self.api.warmup_status()
+            self.after(0, lambda: self._ptx_render(ws.get("accounts") or [], px.get("proxies") or []))
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _ptx_proto_name(proto) -> str:
+        return "MTProto" if str(proto or "").startswith("mt") else "SOCKS5"
+
+    def _ptx_render(self, accounts: list, proxies: list):
+        acc_box = getattr(self, "ptx_acc_frame", None)
+        pool_box = getattr(self, "ptx_pool_frame", None)
+        if acc_box is None or pool_box is None:
+            return
+        for box in (acc_box, pool_box):
+            for w in box.winfo_children():
+                w.destroy()
+        with_px = [a for a in accounts if a.get("proxy_label")]
+        without = [a for a in accounts if not a.get("proxy_label")]
+        free_px = [p for p in proxies if not p.get("account_id")]
+        self.lbl_ptx_summary.configure(
+            text=f"Аккаунтов: {len(accounts)} · с прокси: {len(with_px)} · ⚠️ без прокси (твой IP): {len(without)}"
+                 f"  ·  прокси в пуле: {len(proxies)} (свободных: {len(free_px)})")
+        if without:
+            phones = ", ".join(str(a.get("phone") or a.get("id")) for a in without[:6])
+            self.lbl_ptx_warn.configure(
+                text=f"⚠️ ВНИМАНИЕ: {len(without)} акк. без прокси ({phones}) — при входе/прогреве Telegram увидит твой реальный IP. "
+                     f"Назначь прокси в строке аккаунта или кнопкой выше (свободных в пуле: {len(free_px)}).")
+        else:
+            self.lbl_ptx_warn.configure(text="🛡 Все аккаунты ходят через прокси — твой IP не светится." if accounts else "",
+                                        text_color=OK)
+        if not accounts:
+            ctk.CTkLabel(acc_box, text="Аккаунтов пока нет — добавь во вкладке «📱 TG-аккаунты».",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", pady=6)
+        for a in accounts:
+            aid = int(a["id"])
+            row = ctk.CTkFrame(acc_box, fg_color=CARD2, corner_radius=10)
+            row.pack(fill="x", pady=3)
+            px_label = a.get("proxy_label") or ""
+            cur_txt = (f"🌐 {self._ptx_proto_name(a.get('proxy_protocol'))} {px_label}"
+                       if px_label else "⚠️ БЕЗ ПРОКСИ — вход с твоего IP!")
+            ctk.CTkLabel(row, text=cur_txt, font=("Segoe UI Semibold", 12),
+                         text_color=TEXT if px_label else BAD, anchor="w").pack(side="left", padx=(12, 8), pady=8)
+            ctk.CTkLabel(row, text=str(a.get("phone") or ""), font=("Segoe UI", 12), text_color=MUTED).pack(side="left", padx=(0, 8))
+            labels_map = {"— без прокси —": 0}
+            values = ["— без прокси —"]
+            current_value = "— без прокси —"
+            for px in proxies:
+                proto = self._ptx_proto_name(px.get("protocol"))
+                lab = f"{px.get('host')}:{px.get('port')} · {proto}"
+                holder = px.get("account_id")
+                if holder and int(holder) != aid:
+                    lab += f" · занят ({px.get('account_phone') or holder})"
+                lab += f" · #{px.get('id')}"
+                labels_map[lab] = int(px["id"])
+                values.append(lab)
+                if holder and int(holder) == aid:
+                    current_value = lab
+            menu = ctk.CTkOptionMenu(row, values=values, width=330, height=34, corner_radius=8,
+                                     command=lambda v, aid=aid, m=dict(labels_map): self._ptx_assign_pick(aid, v, m))
+            menu.set(current_value)
+            menu.pack(side="right", padx=10, pady=6)
+        if not proxies:
+            ctk.CTkLabel(pool_box, text="Пул пуст — добавь прокси вручную ниже или спарсь tgproxy.pink.",
+                         font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", pady=6)
+        for px in proxies:
+            row = ctk.CTkFrame(pool_box, fg_color=CARD2, corner_radius=10)
+            row.pack(fill="x", pady=3)
+            status = str(px.get("status") or "unknown")
+            dcol = OK if status == "alive" else (BAD if status == "dead" else MUTED)
+            proto = self._ptx_proto_name(px.get("protocol"))
+            who = f"→ {px.get('account_phone')}" if px.get("account_phone") else "свободен"
+            lat = f" · {px.get('latency_ms')} мс" if px.get("latency_ms") else ""
+            ctk.CTkLabel(row, text="●", font=("Segoe UI", 14), text_color=dcol).pack(side="left", padx=(12, 4), pady=8)
+            ctk.CTkLabel(row, text=f"{proto} {px.get('host')}:{px.get('port')}\n{status}{lat} · {who} · #{px.get('id')}",
+                         font=("Segoe UI", 12), text_color=TEXT, anchor="w").pack(side="left", fill="x", expand=True)
+            b_chk = ctk.CTkButton(row, text="🔍", width=42, height=32, corner_radius=8,
+                                  command=lambda pid=int(px["id"]): self._ptx_check(pid))
+            style_button(b_chk)
+            b_chk.pack(side="right", padx=(4, 10))
+            b_del = ctk.CTkButton(row, text="🗑", width=42, height=32, corner_radius=8,
+                                  command=lambda pid=int(px["id"]): self._ptx_delete(pid))
+            style_button(b_del, danger=True)
+            b_del.pack(side="right")
+
+    def _ptx_assign_pick(self, account_id: int, value: str, labels_map: dict):
+        proxy_id = int(labels_map.get(value, 0) or 0)
+
+        def work():
+            res = self.api.proxy_assign(proxy_id, account_id)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD)
+                self._ptx_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ptx_bulk(self):
+        def work():
+            px = self.api.proxies_list().get("proxies") or []
+            accs = self.api.warmup_status().get("accounts") or []
+            pairs = plan_bulk_assign(accs, px)
+            done = 0
+            for pid, aid in pairs:
+                if self.api.proxy_assign(pid, aid).get("ok"):
+                    done += 1
+
+            def show():
+                if pairs:
+                    self.toast(f"🛡 Назначено прокси аккаунтам: {done} из {len(pairs)}", OK)
+                else:
+                    self.toast("Все аккаунты уже с прокси или свободных прокси в пуле нет", OK)
+                self._ptx_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ptx_check(self, proxy_id):
+        def work():
+            res = self.api.proxy_check(proxy_id)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка проверки"), OK if res.get("ok") else BAD)
+                self._ptx_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ptx_delete(self, proxy_id: int):
+        def work():
+            res = self.api.proxy_delete(proxy_id)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD)
+                self._ptx_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ptx_add(self):
+        proto = "mtproto" if self.ptx_proto_menu.get() == "MTProto" else "socks5"
+        data = {
+            "protocol": proto,
+            "host": self.e_ptx_host.get().strip(),
+            "port": self.e_ptx_port.get().strip(),
+            "secret": self.e_ptx_secret.get().strip() if proto == "mtproto" else "",
+            "username": self.e_ptx_secret.get().strip() if proto != "mtproto" else "",
+            "password": self.e_ptx_pass.get().strip(),
+        }
+
+        def work():
+            res = self.api.proxy_add(data)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD)
+                if res.get("ok"):
+                    self.e_ptx_host.delete(0, "end")
+                    self.e_ptx_port.delete(0, "end")
+                    self.e_ptx_secret.delete(0, "end")
+                    self.e_ptx_pass.delete(0, "end")
+                    self._ptx_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ptx_parse_preset(self, url: str):
+        try:
+            self.e_ptx_site.delete(0, "end")
+            self.e_ptx_site.insert(0, url)
+        except Exception:
+            pass
+        self._ptx_parse()
+
+    def _ptx_parse(self):
+        url = self.e_ptx_site.get().strip()
+        if not url:
+            self.toast("Впиши адрес сайта со списком прокси", BAD)
+            return
+
+        def work():
+            res = self.api.proxy_parse_site(url)
+
+            def show():
+                self.toast(res.get("reply") or res.get("error", "Ошибка"), OK if res.get("ok") else BAD)
+                if res.get("ok"):
+                    self._ptx_refresh()
+            self.after(0, show)
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # 🔥 Прогрев: живые «телефоны» аккаунтов (обновление без пересоздания)
+    # ------------------------------------------------------------------
+    def _bind_click_all(self, widget, fn):
+        try:
+            widget.bind("<Button-1>", fn)
+        except Exception:
+            pass
+        try:
+            for ch in widget.winfo_children():
+                self._bind_click_all(ch, fn)
+        except Exception:
+            pass
+
+    def _warm_build_phones(self, count=5):
+        holder = getattr(self, "warm_phones_frame", None)
+        if holder is None:
+            return
+        self._warm_phones = []
+        for i in range(count):
+            card = ctk.CTkFrame(holder, fg_color="#0d1526", corner_radius=18, border_width=2, border_color="#263554")
+            card.pack(side="left", fill="both", expand=True, padx=4, pady=2)
+            topbar = ctk.CTkFrame(card, fg_color="transparent")
+            topbar.pack(fill="x", padx=12, pady=(8, 0))
+            ctk.CTkLabel(topbar, text="9:41", font=("Segoe UI", 9), text_color=MUTED).pack(side="left")
+            ctk.CTkLabel(topbar, text="5G  ▂▄▆  🔋", font=("Segoe UI", 9), text_color=MUTED).pack(side="right")
+            head = ctk.CTkFrame(card, fg_color="transparent")
+            head.pack(fill="x", padx=12, pady=(6, 0))
+            avatar = ctk.CTkLabel(head, text="·", width=38, height=38, corner_radius=19,
+                                  fg_color="#33415c", text_color="white", font=("Segoe UI Bold", 15))
+            avatar.pack(side="left")
+            mid = ctk.CTkFrame(head, fg_color="transparent")
+            mid.pack(side="left", fill="x", expand=True, padx=8)
+            name = ctk.CTkLabel(mid, text="—", font=("Segoe UI Semibold", 12), text_color=TEXT, anchor="w")
+            name.pack(anchor="w")
+            status = ctk.CTkLabel(mid, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
+            status.pack(anchor="w")
+            dot = ctk.CTkLabel(head, text="●", font=("Segoe UI", 14), text_color=MUTED)
+            dot.pack(side="right")
+            plan = ctk.CTkLabel(card, text="", font=("Segoe UI", 10), text_color=ACCENT, anchor="w")
+            plan.pack(fill="x", padx=12, pady=(8, 2))
+            bar = ctk.CTkProgressBar(card, height=10, corner_radius=5, progress_color=ACCENT)
+            bar.pack(fill="x", padx=12)
+            bar.set(0)
+            feed = ctk.CTkLabel(card, text="", height=92, font=("Segoe UI", 10), text_color=TEXT,
+                                anchor="nw", justify="left", wraplength=215)
+            feed.pack(fill="x", padx=12, pady=(8, 4))
+            proxy_l = ctk.CTkLabel(card, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
+            proxy_l.pack(fill="x", padx=12, pady=(0, 2))
+            current = ctk.CTkLabel(card, text="", font=("Segoe UI Italic", 10), text_color=ACCENT, anchor="w")
+            current.pack(fill="x", padx=12, pady=(0, 10))
+            self._warm_phones.append({
+                "card": card, "avatar": avatar, "name": name, "status": status, "dot": dot,
+                "plan": plan, "bar": bar, "feed": feed, "proxy": proxy_l, "current": current,
+            })
+            self._bind_click_all(card, lambda e, i=i: self._warm_phone_click(i))
+
+    def _warm_phone_click(self, idx: int):
+        aid = (getattr(self, "_warm_slot_ids", {}) or {}).get(idx)
+        if aid is None or not hasattr(self, "warm_menu"):
+            return
+        label = next((k for k, v in (getattr(self, "_warm_sel", {}) or {}).items()
+                      if v is not None and int(v) == int(aid)), None)
+        if label:
+            try:
+                self.warm_menu.set(label)
+            except Exception:
+                pass
+
+    def _warm_render_phones(self, accs: list, logs: list):
+        slots = getattr(self, "_warm_phones", None)
+        if not slots:
+            return
+        by_id = {}
+        for a in accs or []:
+            try:
+                by_id[int(a["id"])] = a
+            except Exception:
+                continue
+        cur = getattr(self, "_warm_slot_ids", {}) or {}
+        placed = {aid: i for i, aid in cur.items() if aid in by_id}
+        slot_ids = {i: aid for aid, i in placed.items()}
+        used = set(placed)
+        ordered = sorted(by_id.values(), key=lambda a: (0 if a.get("running") else 1, int(a["id"])))
+        free_idx = [i for i in range(len(slots)) if i not in slot_ids]
+        for a in ordered:
+            aid = int(a["id"])
+            if aid in used or not free_idx:
+                continue
+            slot_ids[free_idx.pop(0)] = aid
+            used.add(aid)
+        self._warm_slot_ids = slot_ids
+        feed_by_acc: dict = {}
+        for lg in logs or []:
+            try:
+                aid = int(lg.get("account_id"))
+            except Exception:
+                continue
+            feed_by_acc.setdefault(aid, []).append(lg)
+        tick = int(getattr(self, "_warm_tick", 0)) + 1
+        self._warm_tick = tick
+        for i, w in enumerate(slots):
+            aid = slot_ids.get(i)
+            a = by_id.get(aid) if aid is not None else None
+            if a is None:
+                w["avatar"].configure(text="·", fg_color="#1b2740")
+                w["name"].configure(text="— свободный слот —")
+                w["status"].configure(text="нет аккаунта", text_color=MUTED)
+                w["dot"].configure(text_color=MUTED)
+                w["plan"].configure(text="")
+                w["bar"].set(0)
+                w["feed"].configure(text="")
+                w["proxy"].configure(text="", text_color=MUTED)
+                w["current"].configure(text="")
+                continue
+            phone = str(a.get("phone") or aid)
+            running = bool(a.get("running"))
+            wstatus = str(a.get("warm_status") or "cold")
+            w["avatar"].configure(text=phone[-2:] or "?", fg_color=ACCENT if running else "#33415c")
+            w["name"].configure(text=phone)
+            if running:
+                st_txt, st_col, dot_col = "● в Telegram, прогрев идёт", OK, OK
+            elif wstatus == "warmed":
+                st_txt, st_col, dot_col = "✅ прогрет полностью", OK, OK
+            elif wstatus == "warming":
+                st_txt, st_col, dot_col = "сегодня готов — ждёт завтра", MUTED, "#facc15"
+            else:
+                st_txt, st_col, dot_col = "не грелся", MUTED, MUTED
+            w["status"].configure(text=st_txt, text_color=st_col)
+            w["dot"].configure(text_color=dot_col)
+            day = a.get("day")
+            plan_name = a.get("plan_name") or ""
+            actions = int(a.get("actions") or 0)
+            limit = int(a.get("limit") or 0)
+            w["plan"].configure(text=f"День {day} · {plan_name} · действий {actions}/{limit}" if limit
+                                else f"День {day} · {plan_name}")
+            w["bar"].set(max(0.0, min(1.0, actions / limit)) if limit else 0)
+            lines = []
+            for lg in (feed_by_acc.get(aid) or [])[:5]:
+                meta = self._WARM_ACTION_META.get(str(lg.get("action") or ""), (str(lg.get("action") or "—"), MUTED))
+                lines.append(f"{meta[0]} {str(lg.get('target') or '')}".strip()[:46])
+            w["feed"].configure(text="\n".join(lines) if lines else "действий сегодня пока нет")
+            px_label = a.get("proxy_label") or ""
+            if px_label:
+                proto = self._ptx_proto_name(a.get("proxy_protocol"))
+                w["proxy"].configure(text=f"🌐 {proto} {px_label}", text_color=MUTED)
+            else:
+                w["proxy"].configure(text="⚠️ без прокси — твой IP", text_color=BAD)
+            last = (feed_by_acc.get(aid) or [None])[0]
+            if running:
+                dots = "." * (1 + tick % 3)
+                what = self._WARM_ACTION_META.get(str(last.get("action") or ""), ("", MUTED))[0] if last else ""
+                w["current"].configure(text=f"✍️ печатает{dots} {what}".strip())
+            elif last:
+                w["current"].configure(text=f"последнее действие {str(last.get('created_at') or '')[11:19]}")
+            else:
+                w["current"].configure(text="")
+
     def tab_warmup(self):
         f = self.content
         ctk.CTkLabel(f, text="🔥 Прогрев аккаунтов", font=("Segoe UI Bold", 21), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
-        ctk.CTkLabel(f, text="Как в веб-панели: план по дням (профиль → подписки/чтение → чаты и диалоги между своими аккаунтами), кулдаун 24 ч между днями. Прогрев идёт в фоне — лог ниже обновляется сам.",
+        ctk.CTkLabel(f, text="План по дням (профиль → подписки/чтение → чаты и диалоги между своими аккаунтами), кулдаун 24 ч между днями. Телефоны ниже показывают живой прогрев каждого аккаунта, подробный лог — ещё ниже.",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
         self._warm_poll_token = getattr(self, "_warm_poll_token", 0) + 1
         self._warm_sel: dict = {}
@@ -1888,13 +2301,22 @@ class App(ctk.CTk):
         b.pack(side="left")
         self.lbl_warm_plan = ctk.CTkLabel(f, text="", font=("Segoe UI", 12), text_color=ACCENT)
         self.lbl_warm_plan.pack(anchor="w", padx=22)
+        prow = ctk.CTkFrame(f, fg_color="transparent")
+        prow.pack(fill="x", padx=22, pady=(10, 2))
+        ctk.CTkLabel(prow, text="📱 Живой прогрев", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(side="left")
+        ctk.CTkLabel(prow, text="до 5 телефонов · клик по телефону выбирает аккаунт выше · без моргания",
+                     font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
+        self.warm_phones_frame = ctk.CTkFrame(f, fg_color="transparent")
+        self.warm_phones_frame.pack(fill="x", padx=18, pady=(2, 6))
+        self._warm_slot_ids: dict = {}
+        self._warm_build_phones(5)
         lrow = ctk.CTkFrame(f, fg_color="transparent")
-        lrow.pack(fill="x", padx=22, pady=(10, 4))
+        lrow.pack(fill="x", padx=22, pady=(6, 4))
         ctk.CTkLabel(lrow, text="🖥 Лог прогрева", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(side="left")
-        ctk.CTkLabel(lrow, text="свежее сверху · обновляется сам каждые 4 секунды",
+        ctk.CTkLabel(lrow, text="свежее сверху · окно ниже телефонов · обновляется только когда есть новое",
                      font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
         self.warm_log_box = ctk.CTkScrollableFrame(f, fg_color=BG, corner_radius=12, border_width=1, border_color="#263554")
-        self.warm_log_box.pack(fill="both", expand=True, padx=22, pady=(0, 14))
+        self.warm_log_box.pack(fill="x", padx=22, pady=(0, 14), height=205)
         self._warm_refresh()
 
     def _warm_refresh(self):
@@ -1959,13 +2381,25 @@ class App(ctk.CTk):
         box = getattr(self, "warm_log_box", None)
         if box is None:
             return
+        # Anti-flicker: rebuild rows ONLY when the log content actually
+        # changed (poll runs every 4s even when idle) + keep scroll position.
+        sig = tuple((lg.get("id"), lg.get("status"), lg.get("error")) for lg in logs[:40])
+        if getattr(self, "_warm_log_sig", None) == sig and getattr(self, "_warm_log_box", None) is box:
+            return
+        self._warm_log_sig = sig
+        self._warm_log_box = box
+        yview = None
+        try:
+            yview = box._parent_canvas.yview()
+        except Exception:
+            pass
         for w in box.winfo_children():
             w.destroy()
         if not logs:
             ctk.CTkLabel(box, text="Логов пока нет — запусти прогрев, действия появятся здесь цветными строками.",
                          font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=12, pady=10)
             return
-        for lg in logs:
+        for lg in logs[:40]:
             status = str(lg.get("status") or "")
             scol = OK if status == "ok" else (BAD if status == "error" else MUTED)
             action = str(lg.get("action") or "")
@@ -1979,6 +2413,11 @@ class App(ctk.CTk):
             if lg.get("error"):
                 ctk.CTkLabel(row, text=str(lg["error"])[:64], font=("Segoe UI", 11), text_color=BAD).pack(side="left", padx=(0, 8))
             ctk.CTkLabel(row, text=f"[{status or '…'}]", font=("Consolas", 11), text_color=scol).pack(side="right", padx=(0, 10))
+        if yview:
+            try:
+                box._parent_canvas.yview_moveto(yview[0])
+            except Exception:
+                pass
 
     def _warm_start(self):
         aid = self._warm_sel.get(self.warm_menu.get()) if hasattr(self, "_warm_sel") else None
@@ -3047,6 +3486,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(f, text="⬆️ Автообновление", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
         ctk.CTkLabel(f, text="Если выйдет новая версия — этот же exe скачает её, заменит себя (именно тот файл, с которого ты запустился, хоть на рабочем столе) и запустится снова. Если на рабочем столе лежит ещё одна копия net_error_bot.exe — она тоже станет новой версией. Браузер не открывается.",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
+        ctk.CTkLabel(f, text=f"📂 Сейчас запущен: {sys.executable}\nПосле обновления свежая версия ляжет сюда же, в AppData и на рабочий стол, а ярлык «NetError» на рабочем столе будет указывать на неё.",
+                     font=("Segoe UI", 11), text_color=MUTED, justify="left").pack(anchor="w", padx=22, pady=(6, 0))
         self._upd_info: dict = {}
         self.txt_upd = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 13))
         self.txt_upd.pack(fill="both", expand=True, padx=22, pady=14)

@@ -123,7 +123,10 @@ async def assign_proxy(proxy_id: int, account_id: int) -> dict:
             acc = await cur.fetchone()
             if not acc:
                 return {"ok": False, "error": "Аккаунт не найден"}
-            # one proxy per account: free the account's current proxy first
+            # one proxy per account: free the account's current proxy first,
+            # and a proxy itself serves ONE account — take it from any previous holder
+            await db.execute("UPDATE proxies SET account_id=NULL WHERE id=? AND account_id<>?",
+                             (int(proxy_id), int(account_id)))
             await db.execute("UPDATE proxies SET account_id=NULL WHERE account_id=?", (int(account_id),))
             await db.execute("UPDATE proxies SET account_id=? WHERE id=?", (int(account_id), int(proxy_id)))
             await db.commit()
