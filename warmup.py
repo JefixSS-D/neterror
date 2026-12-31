@@ -721,7 +721,7 @@ async def screen_set(account_id, **kw):
     async with _SCREENS_LOCK:
         st = _SCREENS.get(aid)
         if st is None:
-            st = {"kind": "chat", "phase": "idle", "chat": None, "messages": [],
+            st = {"kind": "chat", "phase": "idle", "chat": None, "messages": [], "dialogs": [],
                   "typing_text": "", "error": "", "wait_seconds": 0, "profile": None, "updated": 0}
             _SCREENS[aid] = st
         st.update(kw)
@@ -757,6 +757,11 @@ async def screen_open_chat(client, account_id, entity, phase="idle", msgs=None, 
                 "photo": await _avatar_file(client, entity)}
         await screen_set(account_id, kind="chat", phase=phase, chat=chat,
                          messages=out_msgs, typing_text="", error="")
+        if out_msgs:
+            _lm = out_msgs[-1]
+            await _dialogs_touch(account_id, chat["id"],
+                                 _lm.get("text") or ("📷 Фото" if _lm.get("photo") else ""),
+                                 _lm.get("out"), _lm.get("time") or "")
         return chat
     except Exception:
         return None
@@ -781,7 +786,9 @@ async def screen_sent(account_id, msg_id, text):
         st["phase"] = "idle"
         st["typing_text"] = ""
         st["updated"] = int(datetime.now().timestamp())
+        _chat_id = int((st.get("chat") or {}).get("id") or 0)
     await _persist_screen(aid)
+    await _dialogs_touch(aid, _chat_id, text or "", True, _screen_now_hm())
 
 
 async def screen_reaction(account_id, msg_id, emoji):
@@ -812,6 +819,132 @@ async def screen_wait(account_id, seconds):
 def screens_snapshot():
     """In-memory screen states {account_id: state} (API merges these over the DB copies)."""
     return {int(k): dict(v) for k, v in _SCREENS.items()}
+
+
+_WEEKDAYS_RU = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def _dialog_time_label(dt):
+    if dt is None:
+        return ""
+    try:
+        now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
+        delta = (now.date() - dt.date()).days
+        if delta <= 0:
+            return dt.strftime("%H:%M")
+        if delta == 1:
+            return "Вчера"
+        if delta < 7:
+            return _WEEKDAYS_RU[dt.weekday()]
+        return dt.strftime("%d.%m.%y")
+    except Exception:
+        return ""
+
+
+def _preview_text(msg):
+    txt = (getattr(msg, "message", "") or "").replace("\n", " ").strip()
+    txt = " ".join(txt.split())
+    if txt:
+        return txt
+    media = getattr(msg, "media", None)
+    if media is not None:
+        tn = type(media).__name__
+        if "Photo" in tn:
+            return "📷 Фото"
+        doc = getattr(media, "document", None)
+        if doc is not None:
+            for a in getattr(doc, "attributes", []) or []:
+                an = type(a).__name__
+                if an == "DocumentAttributeVideo":
+                    return "📹 Видео"
+                if an == "DocumentAttributeAudio":
+                    return "🎵 Аудио"
+            return "📎 Файл"
+        if "WebPage" in tn:
+            return "🔗 Ссылка"
+        return "📎 Вложение"
+    if getattr(msg, "sticker", None) is not None:
+        return "Стикер"
+    return ""
+
+
+async def _dialogs_touch(account_id, chat_id, last_text, out, time_hm):
+    """Local (no-request) update of one dialog row: preview/time + move to top (unless pinned)."""
+    aid = int(account_id)
+    if not chat_id:
+        return
+    async with _SCREENS_LOCK:
+        st = _SCREENS.get(aid)
+        if st is None:
+            return
+        dlgs = st.get("dialogs") or []
+        for i, d in enumerate(dlgs):
+            if int(d.get("id") or 0) == int(chat_id):
+                d["last_text"] = last_text or ""
+                d["last_time"] = time_hm or ""
+                d["last_out"] = bool(out)
+                d["last_read"] = False
+                if i > 0 and not d.get("pinned"):
+                    dlgs.insert(0, dlgs.pop(i))
+                break
+        st["dialogs"] = dlgs
+    await _persist_screen(aid)
+
+
+async def screen_open_list(client, account_id, me=None):
+    """Snapshot of the REAL dialog list via get_dialogs (no read marks, no extra sends).
+
+    Stored in the screen state (persisted to DB): title/photo/unread/pinned/muted/
+    verified + last-message preview/time/out/read for the phone's chat list.
+    """
+    try:
+        if me is None:
+            me = await client.get_me()
+        me_id = int(getattr(me, "id", 0) or 0)
+        dialogs = await client.get_dialogs(limit=30)
+    except Exception:
+        return None
+    entries = []
+    photos_left = 20
+    now = datetime.now()
+    for dlg in dialogs or []:
+        ent = getattr(dlg, "entity", None)
+        if ent is None or int(getattr(ent, "id", 0) or 0) == me_id:
+            continue
+        msg = getattr(dlg, "message", None)
+        last_text = _preview_text(msg) if msg else ""
+        if msg is not None and not getattr(msg, "out", False) and getattr(ent, "megagroup", False):
+            sender = getattr(msg, "sender", None)
+            sname = (getattr(sender, "first_name", "") or "").strip() if sender else ""
+            if sname and last_text:
+                last_text = f"{sname}: {last_text}"
+        muted = False
+        try:
+            ns = getattr(ent, "notify_settings", None)
+            mu = getattr(ns, "mute_until", None) if ns else None
+            muted = bool(mu is not None and mu > now)
+        except Exception:
+            muted = False
+        photo = ""
+        if photos_left > 0:
+            photo = await _avatar_file(client, ent)
+            if photo:
+                photos_left -= 1
+        entries.append({
+            "id": int(getattr(ent, "id", 0) or 0),
+            "title": _entity_title(ent),
+            "photo": photo,
+            "unread": int(getattr(dlg, "unread_count", 0) or 0),
+            "pinned": bool(getattr(dlg, "pinned", False)),
+            "muted": muted,
+            "verified": bool(getattr(ent, "verified", False)),
+            "last_text": last_text,
+            "last_time": _dialog_time_label(getattr(msg, "date", None)) if msg else "",
+            "last_out": bool(getattr(msg, "out", False)) if msg else False,
+            "last_read": bool(getattr(msg, "read", False)) if msg else False,
+        })
+    await screen_set(account_id, kind="list", phase="idle", dialogs=entries, typing_text="", error="")
+    return entries
 
 
 async def warmup_account(account_id):
@@ -887,6 +1020,11 @@ async def warmup_account(account_id):
         me = await client.get_me()
         await db.log_warmup(account_id, "login", f"@{me.username}", "ok")
         print(f"[warmup] залогинен: {me.first_name} (@{me.username})")
+
+        try:
+            await screen_open_list(client, account_id, me)
+        except Exception:
+            pass
 
         # Presence: appear online like a real app session.
         try:

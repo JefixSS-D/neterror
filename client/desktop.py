@@ -23,6 +23,7 @@ except ImportError:
     raise SystemExit("Для запуска GUI нужен customtkinter: pip install customtkinter pillow")
 
 from client.api import ClientAPI, SERVER_URL, plan_bulk_assign, update_available
+from client import phone_web as _phone_web
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -978,6 +979,309 @@ class _WarmPhoneCanvas:
 
 
 
+# ===== Телефон на встроенном WebView2 (дочерний HWND в Tk-слоте; шаг 1 — список чатов) =====
+_WV_RUNTIME = {}
+_WV_ENV_STATE = {"task": None, "env": None, "error": None}
+
+
+def _wv_dll_locations():
+    """Locate Microsoft.Web.WebView2.Core.dll + WebView2Loader.dll (bundled via pywebview)."""
+    bases = []
+    try:
+        import webview as _wv_mod
+
+        bases.append(Path(_wv_mod.__file__).resolve().parent / "lib")
+    except Exception:
+        pass
+    _mp = getattr(sys, "_MEIPASS", None)
+    if _mp:
+        bases.append(Path(_mp) / "webview" / "lib")
+    for base in bases:
+        core = base / "Microsoft.Web.WebView2.Core.dll"
+        loader = base / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll"
+        if core.exists() and loader.exists():
+            return base, core, loader
+    raise RuntimeError("не найдены DLL WebView2 в сборке (искал webview/lib)")
+
+
+def _wv_load_runtime():
+    if _WV_RUNTIME:
+        return _WV_RUNTIME
+    try:
+        import clr  # pythonnet
+    except Exception as e:
+        raise RuntimeError(f"этап 1/5 import clr (pythonnet): {e}")
+    try:
+        base, core_dll, loader_dll = _wv_dll_locations()
+    except Exception as e:
+        raise RuntimeError(f"этап 2/5 поиск DLL WebView2: {e}")
+    try:
+        if sys.platform.startswith("win"):
+            for _d in (str(loader_dll.parent), str(base)):
+                try:
+                    os.add_dll_directory(_d)
+                except Exception:
+                    pass
+        clr.AddReference(str(core_dll))
+    except Exception as e:
+        raise RuntimeError(f"этап 3/5 загрузка Microsoft.Web.WebView2.Core.dll: {e}")
+    try:
+        from Microsoft.Web.WebView2.Core import CoreWebView2Environment, CoreWebView2HostResourceAccessKind
+    except Exception as e:
+        raise RuntimeError(f"этап 4/5 типы WebView2.Core: {e}")
+    try:
+        from System.Drawing import Rectangle
+    except Exception:
+        try:
+            clr.AddReference("System.Drawing.Primitives")
+            from System.Drawing import Rectangle
+        except Exception as e:
+            raise RuntimeError(f"этап 5/5 System.Drawing.Rectangle: {e}")
+    _WV_RUNTIME.update(env_cls=CoreWebView2Environment, kind_cls=CoreWebView2HostResourceAccessKind,
+                       Rectangle=Rectangle, lib_base=base)
+    return _WV_RUNTIME
+
+
+class _WarmWebViewPhone:
+    """Chat-list phone on a child WebView2 controller parented to a Tk frame HWND.
+
+    All WebView2 calls run on the Tk thread; async creation is polled with
+    after() so the UI (and the Telethon thread) never block. Every failure is
+    reported via app._warm_webview_failed (webview.log + toast + in-slot label).
+    """
+
+    def __init__(self, app, host_frame):
+        self.app = app
+        self.host = host_frame
+        self._controller = None
+        self._core = None
+        self._ready = False
+        self._failed = False
+        self._started = False
+        self._last_json = None
+        self._pending = None
+        self._resize_after = None
+        self._poll_after = None
+        self._deadline = 0
+        self._slot_w = None
+        self._ctrl_task = None
+        try:
+            host_frame.bind("<Configure>", lambda e: self._schedule_resize())
+        except Exception:
+            pass
+
+    def _fail(self, reason):
+        if self._failed:
+            return
+        self._failed = True
+        try:
+            self.app._warm_webview_failed(reason, self._slot_w)
+        except Exception:
+            pass
+
+    def start(self):
+        if self._started:
+            return
+        self._started = True
+        self._deadline = time.time() + 30
+        _wv_load_runtime()  # raises RuntimeError naming the failed stage (fast, sync)
+        self._poll_env()
+
+    def _poll_env(self):
+        if self._failed:
+            return
+        st = _WV_ENV_STATE
+        if st["env"] is not None:
+            self._start_controller(st["env"])
+            return
+        if st["error"]:
+            self._fail(f"среда WebView2: {st['error']}")
+            return
+        if st["task"] is None:
+            try:
+                profile = _warm_cache_path("webview2_profile")
+                profile.mkdir(parents=True, exist_ok=True)
+                st["task"] = _WV_RUNTIME["env_cls"].CreateAsync(None, str(profile), None)
+            except Exception as e:
+                st["error"] = f"CreateAsync: {e}"
+                self._fail(f"среда WebView2: {st['error']}")
+                return
+        task = st["task"]
+        try:
+            done = bool(task.IsCompleted)
+        except Exception as e:
+            self._fail(f"среда WebView2 (проверка задачи): {e}")
+            return
+        if done:
+            exc = None
+            try:
+                exc = task.Exception
+            except Exception:
+                exc = None
+            if exc is not None:
+                st["error"] = str(exc)
+                self._fail(f"среда WebView2: {exc}")
+                return
+            st["env"] = task.Result
+            self._start_controller(st["env"])
+            return
+        if time.time() > self._deadline:
+            st["error"] = "таймаут 30 c"
+            self._fail("среда WebView2: таймаут создания (30 c)")
+            return
+        self._poll_after = self.app.after(120, self._poll_env)
+
+    def _start_controller(self, env):
+        if self._failed or self._controller is not None:
+            return
+        try:
+            hwnd = int(self.host.winfo_id())
+        except Exception as e:
+            self._fail(f"HWND слота телефона: {e}")
+            return
+        try:
+            self._ctrl_task = env.CreateCoreWebView2ControllerAsync(hwnd)
+        except Exception as e:
+            self._fail(f"создание контроллера WebView2: {e}")
+            return
+        self._deadline = time.time() + 30
+        self._poll_controller()
+
+    def _poll_controller(self):
+        if self._failed:
+            return
+        task = self._ctrl_task
+        if task is None:
+            return
+        try:
+            done = bool(task.IsCompleted)
+        except Exception as e:
+            self._fail(f"контроллер WebView2 (проверка задачи): {e}")
+            return
+        if done:
+            exc = None
+            try:
+                exc = task.Exception
+            except Exception:
+                exc = None
+            if exc is not None:
+                self._fail(f"контроллер WebView2: {exc}")
+                return
+            self._on_controller(task.Result)
+            return
+        if time.time() > self._deadline:
+            self._fail("контроллер WebView2: таймаут создания (30 c)")
+            return
+        self._poll_after = self.app.after(120, self._poll_controller)
+
+    def _on_controller(self, controller):
+        try:
+            self._controller = controller
+            core = controller.CoreWebView2
+            self._core = core
+            try:
+                core.Settings.IsWebMessageEnabled = True
+            except Exception:
+                pass
+            kind = _WV_RUNTIME["kind_cls"]
+            webroot = _phone_web.ensure_webroot()
+            media_root = _warm_cache_path("")
+            core.SetVirtualHostNameToFolderMapping("app.local", str(webroot), kind.Allow)
+            core.SetVirtualHostNameToFolderMapping("media.local", str(media_root), kind.Allow)
+            try:
+                core.WebMessageReceived += self._on_web_message
+            except Exception:
+                pass
+            self._do_resize()
+            core.Navigate("https://app.local/phone.html")
+            self._ready = True
+            if self._pending is not None:
+                self._push(self._pending)
+        except Exception as e:
+            self._fail(f"инициализация страницы телефона: {e}")
+
+    def _on_web_message(self, sender, args):
+        # Slice step: taps from the page are received but not acted on yet
+        # (opening a chat inside the phone is step 2).
+        pass
+
+    def set_state(self, payload):
+        if self._failed or payload is None:
+            return
+        if not self._ready:
+            self._pending = payload
+            return
+        self._push(payload)
+
+    def _push(self, payload):
+        try:
+            import json as _json
+
+            text = _json.dumps(payload, ensure_ascii=False)
+        except Exception:
+            return
+        if text == self._last_json:
+            return
+        self._last_json = text
+        try:
+            self._core.PostWebMessageAsJson(text)
+        except Exception as e:
+            self._fail(f"отправка состояния на страницу: {e}")
+
+    def set_visible(self, visible):
+        if self._controller is None or self._failed:
+            return
+        try:
+            self._controller.IsVisible = bool(visible)
+        except Exception:
+            pass
+        if visible:
+            self._schedule_resize()
+
+    def _schedule_resize(self):
+        if self._resize_after is not None:
+            try:
+                self.app.after_cancel(self._resize_after)
+            except Exception:
+                pass
+            self._resize_after = None
+        try:
+            self._resize_after = self.app.after(60, self._do_resize)
+        except Exception:
+            pass
+
+    def _do_resize(self):
+        self._resize_after = None
+        if self._controller is None or self._failed:
+            return
+        try:
+            import ctypes
+
+            class _RECT(ctypes.Structure):
+                _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                            ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+            rect = _RECT()
+            if not ctypes.windll.user32.GetClientRect(int(self.host.winfo_id()), ctypes.byref(rect)):
+                return
+            w = max(10, int(rect.right - rect.left))
+            h = max(10, int(rect.bottom - rect.top))
+            self._controller.Bounds = _WV_RUNTIME["Rectangle"](0, 0, w, h)
+        except Exception:
+            pass  # transient during layout; the next Configure retries
+
+    def destroy(self):
+        try:
+            if self._controller is not None:
+                self._controller.Close()
+        except Exception:
+            pass
+        self._controller = None
+        self._core = None
+        self._ready = False
+
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -1395,6 +1699,16 @@ class App(ctk.CTk):
             self._acc_pending_sub = "ai"
             key = "accounts"
         self.current_tab = key
+        try:
+            _phones0 = (getattr(self, "_warm_phones", []) or [{}])[0]
+            _wv = _phones0.get("webview_phone") if isinstance(_phones0, dict) else None
+        except Exception:
+            _wv = None
+        if _wv is not None:
+            try:
+                _wv.set_visible(key == "warmup")
+            except Exception:
+                pass
         for k, b in self.nav_buttons.items():
             style_button(b, primary=(k == key))
         self._show_embedded_frame(key)
@@ -3083,8 +3397,7 @@ class App(ctk.CTk):
         return {"canvas_phone": cp, "dot": dot, "name": name, "status": status,
                 "current": current, "timer": timer, "proxy": proxy_l}
 
-    def _warm_render_canvas_slot(self, w, a, screens, acc_logs):
-        cp = w["canvas_phone"]
+    def _warm_slot_caption(self, w, a, screens, acc_logs):
         phone = str(a.get("phone") or a.get("id") or "?")
         running = bool(a.get("running"))
         paused = bool(a.get("paused"))
@@ -3136,12 +3449,127 @@ class App(ctk.CTk):
                                  text_color=BAD if a.get("direct_ip_risk") else MUTED)
         else:
             w["proxy"].configure(text="⚠️ без прокси — твой IP", text_color=BAD)
+        return scr
+
+    def _warm_render_canvas_slot(self, w, a, screens, acc_logs):
+        self._warm_slot_caption(w, a, screens, acc_logs)
+        scr = (screens or {}).get(str(a.get("id"))) if screens else None
         if scr and not getattr(self, "_warm_demo_on", False):
-            cp.set_state(scr)
+            w["canvas_phone"].set_state(scr)
+
+    def _warm_render_webview_slot(self, w, a, screens, acc_logs):
+        self._warm_slot_caption(w, a, screens, acc_logs)
+        scr = (screens or {}).get(str(a.get("id"))) if screens else None
+        if scr and not getattr(self, "_warm_demo_on", False):
+            w["webview_phone"].set_state(_phone_web.state_for_js(scr))
+
+    def _warm_webview_failed(self, reason, w=None):
+        """WebView2 failure must be VISIBLE: log file + toast + in-slot error label."""
+        reason = str(reason or "неизвестная ошибка")[:300]
+        try:
+            logp = _warm_cache_path("webview.log")
+            if logp is not None:
+                logp.parent.mkdir(parents=True, exist_ok=True)
+                with open(logp, "a", encoding="utf-8") as f:
+                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} WebView2: {reason}\n")
+        except Exception:
+            pass
+        try:
+            print(f"[warmup] WebView2 не запустился: {reason}")
+        except Exception:
+            pass
+        try:
+            self.toast(f"⚠ WebView2: {reason[:120]}", BAD)
+        except Exception:
+            pass
+        if w is not None:
+            try:
+                lab = w.get("webview_error")
+                if lab is not None:
+                    lab.configure(text=f"⚠ WebView2 не запустился: {reason[:170]}")
+                    lab.pack(fill="x", padx=4, pady=(0, 2))
+            except Exception:
+                pass
+
+    def _warm_build_webview_slot(self, content):
+        """Slot 0: caption + WebView2 phone (HTML chat list) + under-phone lines.
+
+        Raises on early (sync) startup failure — caller logs it and falls back
+        to the Canvas phone; async failures land in _warm_webview_failed.
+        """
+        cap = ctk.CTkFrame(content, fg_color="transparent")
+        cap.pack(fill="x", padx=4, pady=(0, 3))
+        dot = ctk.CTkLabel(cap, text="●", font=("Segoe UI", 13), text_color=MUTED)
+        dot.pack(side="left")
+        name = ctk.CTkLabel(cap, text="—", font=("Segoe UI Semibold", 13), text_color=TEXT, anchor="w")
+        name.pack(side="left", padx=(6, 0))
+        status = ctk.CTkLabel(cap, text="", font=("Segoe UI", 11), text_color=MUTED, anchor="w")
+        status.pack(side="left", padx=8)
+        try:
+            cap.bind("<Button-1>", lambda e: self._warm_phone_click(0))
+        except Exception:
+            pass
+        host = ctk.CTkFrame(content, fg_color="#000000", corner_radius=20, border_width=1,
+                            border_color="#263554", height=532)
+        host.pack(fill="both", expand=True, padx=2, pady=(0, 2))
+        err = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=BAD, anchor="w", wraplength=300)
+        current = ctk.CTkLabel(content, text="", font=("Segoe UI", 11), text_color=TEXT, anchor="w", wraplength=300)
+        current.pack(fill="x", padx=4, pady=(5, 0))
+        timer = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
+        timer.pack(fill="x", padx=4, pady=(0, 2))
+        proxy_l = ctk.CTkLabel(content, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w", wraplength=300)
+        proxy_l.pack(fill="x", padx=4, pady=(0, 4))
+        wv = _WarmWebViewPhone(self, host)
+        w = {"webview_phone": wv, "webview_error": err, "dot": dot, "name": name, "status": status,
+             "current": current, "timer": timer, "proxy": proxy_l}
+        wv._slot_w = w
+        wv.start()
+        return w
+
+    def _warm_demo_toggle_webview(self, wv):
+        """Slice ДЕМО for the webview phone: fake dialog list + tap highlight (step 2 will play chat too)."""
+        if getattr(self, "_warm_demo_on", False):
+            self._warm_demo_on = False
+            self._warm_demo_token = getattr(self, "_warm_demo_token", 0) + 1
+            scr = None
+            try:
+                aid0 = (getattr(self, "_warm_slot_ids", {}) or {}).get(0)
+                scr = (getattr(self, "_warm_screens", {}) or {}).get(str(aid0)) if aid0 else None
+            except Exception:
+                scr = None
+            wv.set_state(_phone_web.state_for_js(scr))
+            self.toast("ДЕМО выключено — снова настоящие данные", OK)
+            return
+        self._warm_demo_on = True
+        self._warm_demo_token = getattr(self, "_warm_demo_token", 0) + 1
+        tok = self._warm_demo_token
+        demo_dialogs = [
+            {"id": 900001, "title": "ДЕМО · Группа тестировщиков", "photo": "", "initials": "ДЕ",
+             "unread": 2, "pinned": False, "muted": False, "verified": False,
+             "last_text": "А теперь напишу сообщение…", "last_time": "12:03", "last_out": False, "last_read": False},
+            {"id": 900002, "title": "ДЕМО · Канал новостей", "photo": "", "initials": "ДК",
+             "unread": 5, "pinned": True, "muted": True, "verified": True,
+             "last_text": "главное за день", "last_time": "11:15", "last_out": False, "last_read": False},
+            {"id": 900003, "title": "Избранное", "photo": "", "initials": "★",
+             "unread": 0, "pinned": False, "muted": False, "verified": False,
+             "last_text": "заметка", "last_time": "11:40", "last_out": True, "last_read": True},
+        ]
+        wv.set_state({"kind": "list", "demo": True, "dialogs": demo_dialogs})
+
+        def _tap():
+            if getattr(self, "_warm_demo_on", False) and getattr(self, "_warm_demo_token", 0) == tok:
+                wv.set_state({"kind": "list", "demo": True, "dialogs": demo_dialogs, "tap": 0})
+
+        self.after(900, _tap)
+        self.toast("ДЕМО телефона: список чатов (webview)", "#f59e0b")
 
     def _warm_demo_toggle(self):
         """ДЕМО: scripted open/scroll/type/react play on the canvas phone (no real sends)."""
         phones = getattr(self, "_warm_phones", []) or []
+        wv = phones[0].get("webview_phone") if phones else None
+        if wv is not None:
+            self._warm_demo_toggle_webview(wv)
+            return
         cp = phones[0].get("canvas_phone") if phones else None
         if cp is None:
             self.toast("Телефон ещё не построен — зайди во вкладку прогрева", BAD)
@@ -3272,9 +3700,16 @@ class App(ctk.CTk):
             w = None
             if i == 0:
                 try:
-                    w = self._warm_build_canvas_slot(content)
-                except Exception:
-                    w = None
+                    w = self._warm_build_webview_slot(content)
+                except Exception as exc:
+                    try:
+                        self._warm_webview_failed(exc)
+                    except Exception:
+                        pass
+                    try:
+                        w = self._warm_build_canvas_slot(content)
+                    except Exception:
+                        w = None
             try:
                 if w is None:
                     w = self._warm_make_phone(content, wrap=185, click_idx=i)
@@ -3550,6 +3985,12 @@ class App(ctk.CTk):
                     pass
                 w["content"].pack(fill="both", expand=True)
                 w["_shown"] = "phone"
+            if w.get("webview_phone") is not None:
+                try:
+                    self._warm_render_webview_slot(w, a, screens, feed_by_acc.get(aid) or [])
+                except Exception:
+                    pass
+                continue
             if w.get("canvas_phone") is not None:
                 try:
                     self._warm_render_canvas_slot(w, a, screens, feed_by_acc.get(aid) or [])
