@@ -21,6 +21,38 @@ templates = Jinja2Templates(directory=str(resource_path("templates")))
 parsing_active = False
 campaigns_active = {}
 login_sessions = {}
+
+
+async def _account_id_by_phone(phone):
+    try:
+        async with db.aiosqlite.connect(db.DB_PATH) as c:
+            c.row_factory = db.aiosqlite.Row
+            cur = await c.execute("SELECT id FROM accounts WHERE phone=?", (phone,))
+            r = await cur.fetchone()
+            return int(r["id"]) if r else None
+    except Exception:
+        return None
+
+
+async def _pin_login_proxy(phone, session):
+    """Pin the proxy used for this web login to the account + clear IP-risk."""
+    try:
+        from core import proxies as _proxies
+        pid = session.get("proxy_id")
+        aid = session.get("account_id") or await _account_id_by_phone(phone)
+        if pid and aid:
+            await _proxies.assign_proxy(int(pid), int(aid))
+        if aid:
+            async with db.aiosqlite.connect(db.DB_PATH) as c:
+                if session.get("session_file"):
+                    await c.execute(
+                        "UPDATE accounts SET direct_ip_risk=0, session_file=? WHERE id=?",
+                        (session["session_file"], int(aid)))
+                else:
+                    await c.execute("UPDATE accounts SET direct_ip_risk=0 WHERE id=?", (int(aid),))
+                await c.commit()
+    except Exception:
+        pass
 warmup_active = {}
 
 @app.on_event("startup")
@@ -62,7 +94,13 @@ async def login_start(request: Request, phone: str = Form(...)):
 
     os.makedirs(SESSIONS_DIR, exist_ok=True)
 
-    client = TelegramClient(session_file, api_id, api_hash)
+    from core import proxies as _proxies
+    _acc_id = await _account_id_by_phone(phone)
+    try:
+        _proxy_row = await (_proxies.ensure_account_proxy(_acc_id) if _acc_id else _proxies.reserve_free_proxy())
+    except _proxies.ProxyRequiredError as e:
+        return RedirectResponse(f"/accounts?error={e}", status_code=303)
+    client = TelegramClient(session_file, api_id, api_hash, **_proxies.telethon_kwargs(_proxy_row))
     await client.connect()
 
     try:
@@ -71,7 +109,9 @@ async def login_start(request: Request, phone: str = Form(...)):
             "client": client,
             "phone_code_hash": sent.phone_code_hash,
             "session_file": session_file,
-            "step": "code"
+            "step": "code",
+            "proxy_id": _proxy_row["id"],
+            "account_id": _acc_id,
         }
         print(f"[login] код отправлен на {phone}")
         return templates.TemplateResponse(request, "accounts_login_code.html", {
@@ -104,6 +144,7 @@ async def login_code(request: Request, phone: str = Form(...), code: str = Form(
             phone_code_hash=session["phone_code_hash"]
         )
         await db.save_account(phone, session["session_file"])
+        await _pin_login_proxy(phone, session)
         await client.disconnect()
         del login_sessions[phone]
         return RedirectResponse("/accounts?success=Аккаунт добавлен", status_code=303)
@@ -144,6 +185,7 @@ async def login_password(request: Request, phone: str = Form(...), password: str
     try:
         await client.sign_in(password=password)
         await db.save_account(phone, session["session_file"])
+        await _pin_login_proxy(phone, session)
         await client.disconnect()
         del login_sessions[phone]
         return RedirectResponse("/accounts?success=Аккаунт добавлен", status_code=303)
@@ -207,7 +249,12 @@ async def run_search(keyword: str = Form(...)):
         if not session_path.startswith("sessions/"):
             session_path = f"sessions/{session_path}"
         from core import proxies as _proxies
-        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
+        try:
+            _kw = await _proxies.client_kwargs_for_account(acc[0])
+        except _proxies.ProxyRequiredError as e:
+            print(f"[search] {e}")
+            return
+        client = TelegramClient(session_path, api_id, api_hash, **_kw)
         await client.start()
         await p.search_chats(client, keyword)
         await client.disconnect()

@@ -220,7 +220,11 @@ async def send_intro(account_id: int, target: str) -> dict:
 
         text = cfg.get("text") or ""
         from core import proxies as _proxies
-        client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash, **await _proxies.client_kwargs_for_account(int(acc["id"])))
+        try:
+            _kw = await _proxies.client_kwargs_for_account(int(acc["id"]))
+        except _proxies.ProxyRequiredError as e:
+            return {"ok": False, "error": str(e)}
+        client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash, **_kw)
         try:
             await client.connect()
             if not await client.is_user_authorized():

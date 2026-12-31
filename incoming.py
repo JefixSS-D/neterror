@@ -10,7 +10,12 @@ async def listen_handler(session_file, campaign_id=None):
         session_file = f"sessions/{session_file}"
 
     from core import proxies as _proxies
-    client = TelegramClient(session_file, api_id, api_hash, **await _proxies.client_kwargs_for_session(session_file))
+    try:
+        _kw = await _proxies.client_kwargs_for_session(session_file)
+    except _proxies.ProxyRequiredError as e:
+        print(f"[incoming] {e}")
+        return
+    client = TelegramClient(session_file, api_id, api_hash, **_kw)
     await client.start()
 
     @client.on(events.NewMessage(incoming=True))

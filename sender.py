@@ -80,8 +80,24 @@ async def send_campaign(campaign_id):
             if client:
                 await client.disconnect()
             from core import proxies as _proxies
-            client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
-            await client.connect()
+            try:
+                _kw = await _proxies.client_kwargs_for_account(acc[0])
+            except _proxies.ProxyRequiredError as e:
+                print(f"[sender] аккаунт {acc[0]}: {e}")
+                dead_accs.add(acc[0])
+                continue
+            client = TelegramClient(session_path, api_id, api_hash, **_kw)
+            try:
+                await asyncio.wait_for(client.connect(), timeout=30)
+            except Exception as e:
+                print(f"[sender] аккаунт {acc[0]}: не подключился ({e}) — пропускаю")
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+                client = None
+                dead_accs.add(acc[0])
+                continue
             if not await client.is_user_authorized():
                 print(f"[sender] аккаунт {acc[0]}: сессия не авторизована, пропускаю")
                 await client.disconnect()
@@ -118,8 +134,11 @@ async def test_send(account_id, target, text, translit_flag=0):
         return {"ok": False, "error": "Аккаунт-отправитель не найден"}
     text = _apply_bypass(text, int(translit_flag or 0))
     from core import proxies as _proxies
-    client = TelegramClient(resolve_session_path(acc[2]), api_id, api_hash,
-                            **await _proxies.client_kwargs_for_account(acc[0]))
+    try:
+        _kw = await _proxies.client_kwargs_for_account(acc[0])
+    except _proxies.ProxyRequiredError as e:
+        return {"ok": False, "error": str(e)}
+    client = TelegramClient(resolve_session_path(acc[2]), api_id, api_hash, **_kw)
     try:
         await asyncio.wait_for(client.connect(), timeout=30)
         if not await client.is_user_authorized():

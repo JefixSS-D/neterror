@@ -164,7 +164,12 @@ async def auto_search_and_rate():
     session_path = resolve_session_path(acc[2])
 
     from core import proxies as _proxies
-    client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(acc[0]))
+    try:
+        _kw = await _proxies.client_kwargs_for_account(acc[0])
+    except _proxies.ProxyRequiredError as e:
+        log(str(e))
+        return
+    client = TelegramClient(session_path, api_id, api_hash, **_kw)
     await client.connect()
     if not await client.is_user_authorized():
         log("Сессия не авторизована — перевойди в аккаунт по QR")

@@ -43,6 +43,7 @@ async def init_db():
             last_sent_at TEXT,
             spam_block_until TEXT,
             spam_status TEXT DEFAULT 'unknown',
+            direct_ip_risk INTEGER DEFAULT 0,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -109,6 +110,20 @@ async def init_db():
         cols = {r[1] for r in await cur.fetchall()}
         if "sent_date" not in cols:
             await db.execute("ALTER TABLE accounts ADD COLUMN sent_date TEXT DEFAULT CURRENT_DATE")
+        if "direct_ip_risk" not in cols:
+            await db.execute("ALTER TABLE accounts ADD COLUMN direct_ip_risk INTEGER DEFAULT 0")
+            # Backfill once: accounts that already have a session but never had
+            # a proxy almost certainly entered Telegram from the home IP.
+            try:
+                cur2 = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='proxies'")
+                if await cur2.fetchone():
+                    await db.execute("""
+                        UPDATE accounts SET direct_ip_risk=1
+                        WHERE session_file IS NOT NULL AND session_file<>''
+                          AND id NOT IN (SELECT account_id FROM proxies WHERE account_id IS NOT NULL)
+                    """)
+            except Exception:
+                pass
         await db.commit()
 
 

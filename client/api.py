@@ -475,6 +475,13 @@ class ClientAPI:
     def warmup_start(self, account_id: int | None = None) -> dict:
         return self._req("POST", "/api/warmup/start", json={"account_id": account_id}, timeout=20)
 
+    def warmup_control(self, account_id: int, action: str) -> dict:
+        return self._req("POST", "/api/warmup/control",
+                         json={"account_id": int(account_id), "action": action}, timeout=20)
+
+    def account_relogin(self, account_id: int) -> dict:
+        return self._req("POST", f"/api/accounts/{int(account_id)}/relogin", json={}, timeout=30)
+
     # --- ИИ-переписка аккаунта (текст + картинка + промпт) ---
     def aichat_settings(self, account_id: int) -> dict:
         return self._req("GET", f"/api/aichat/settings?account_id={int(account_id)}", timeout=15)
@@ -631,7 +638,16 @@ class ClientAPI:
                          json={"id": int(proxy_id) if proxy_id else None}, timeout=180)
 
     def proxy_parse_site(self, url: str) -> dict:
-        return self._req("POST", "/api/proxies/parse", json={"url": url}, timeout=60)
+        return self._req("POST", "/api/proxies/parse", json={"url": url}, timeout=120)
+
+    def proxy_add_link(self, link: str) -> dict:
+        return self._req("POST", "/api/proxies/add-link", json={"link": link}, timeout=30)
+
+    def proxy_qr_add(self, image_b64: str) -> dict:
+        return self._req("POST", "/api/proxies/qr-add", json={"image_b64": image_b64}, timeout=60)
+
+    def proxy_refresh_tgproxy(self) -> dict:
+        return self._req("POST", "/api/proxies/refresh-tgproxy", json={}, timeout=120)
 
     # --- monitor live chats (all dialogs: send/edit/delete) ---
     def monitor_dialogs(self, account_id: int, limit: int = 80) -> dict:

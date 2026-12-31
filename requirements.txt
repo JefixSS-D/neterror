@@ -7,3 +7,5 @@ aiosqlite
 openai
 httpx
 python-socks
+zxing-cpp
+pillow

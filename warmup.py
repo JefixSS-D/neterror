@@ -350,6 +350,24 @@ async def action_chat_msg(client, account_id, texts=None):
 # ===== УЛУЧШЕНИЯ ПРОГРЕВА (присутствие, диалоги, ИИ-тексты) =====
 
 _WARMUP_RUNNING: set = set()
+_WARMUP_PAUSED: set = set()
+_WARMUP_STOP: set = set()
+
+
+def pause_warmup(account_id) -> bool:
+    _WARMUP_PAUSED.add(int(account_id))
+    return True
+
+
+def resume_warmup(account_id) -> bool:
+    _WARMUP_PAUSED.discard(int(account_id))
+    return True
+
+
+def stop_warmup(account_id) -> bool:
+    _WARMUP_STOP.add(int(account_id))
+    _WARMUP_PAUSED.discard(int(account_id))
+    return True
 
 
 async def _download_avatar(url: str, path: str):
@@ -416,7 +434,12 @@ async def action_inter_account(client, account_id, api_id, api_hash, me=None):
             return False
         peer_id, peer_session, peer_phone = random.choice(peers)
         from core import proxies as _proxies
-        peer_client = TelegramClient(resolve_session_path(peer_session), api_id, api_hash, **await _proxies.client_kwargs_for_account(peer_id))
+        try:
+            _peer_kw = await _proxies.client_kwargs_for_account(peer_id)
+        except _proxies.ProxyRequiredError as e:
+            await db.log_warmup(account_id, "inter_chat", f"@{peer_phone}", "skip", str(e)[:150])
+            return False
+        peer_client = TelegramClient(resolve_session_path(peer_session), api_id, api_hash, **_peer_kw)
         await asyncio.wait_for(peer_client.connect(), timeout=30)
         if not await peer_client.is_user_authorized():
             return False
@@ -594,7 +617,13 @@ async def warmup_account(account_id):
         await db.log_warmup(account_id, "start", f"day={day} plan={plan['name']} limit={limit}", "ok")
 
         from core import proxies as _proxies
-        client = TelegramClient(session_path, api_id, api_hash, **await _proxies.client_kwargs_for_account(account_id))
+        try:
+            proxy_row = await _proxies.ensure_account_proxy(account_id)
+        except _proxies.ProxyRequiredError as e:
+            await db.log_warmup(account_id, "proxy_pause", "—", "error", str(e)[:250])
+            print(f"[warmup] аккаунт {account_id} на паузе: {e}")
+            return {"ok": False, "paused": True, "error": str(e)}
+        client = TelegramClient(session_path, api_id, api_hash, **_proxies.telethon_kwargs(proxy_row))
         await asyncio.wait_for(client.connect(), timeout=30)
         if not await client.is_user_authorized():
             await db.log_warmup(account_id, "login", "—", "error", "session not authorized")
@@ -628,9 +657,29 @@ async def warmup_account(account_id):
 
         chat_texts = None
         saved_texts = None
+        stopped = False
+        paused_out = False
         for _ in range(limit):
             if actions >= limit or not actions_list:
                 break
+            if account_id in _WARMUP_STOP:
+                stopped = True
+                await db.log_warmup(account_id, "stop", f"actions={actions}", "ok")
+                break
+            if account_id in _WARMUP_PAUSED:
+                await db.log_warmup(account_id, "pause", "—", "ok")
+                waited = 0
+                while account_id in _WARMUP_PAUSED and account_id not in _WARMUP_STOP and waited < 3600:
+                    await asyncio.sleep(5)
+                    waited += 5
+                if account_id in _WARMUP_STOP:
+                    stopped = True
+                    await db.log_warmup(account_id, "stop", f"actions={actions}", "ok")
+                    break
+                if account_id in _WARMUP_PAUSED:
+                    paused_out = True
+                    break
+                await db.log_warmup(account_id, "resume", "—", "ok")
             action_name = random.choice(actions_list)
             try:
                 if action_name == "subscribe_random":
@@ -665,6 +714,13 @@ async def warmup_account(account_id):
                 print(f"[warmup] action {action_name}: {e}")
             await asyncio.sleep(random.randint(15, 45))
 
+        if stopped:
+            return {"ok": True, "stopped": True, "day": day, "actions": actions,
+                    "reply": f"⏹ Прогрев остановлен вручную на дне {day} (действий: {actions}). День не засчитан."}
+        if paused_out:
+            return {"ok": True, "paused": True, "day": day, "actions": actions,
+                    "reply": f"⏸ Прогрев на паузе (день {day}, действий: {actions}). День не засчитан."}
+
         new_day = min(day + 1, 7)
         new_status = "warmed" if new_day >= 7 else "warming"
         await db.upsert_warmup(account_id, day=new_day, status=new_status)
@@ -690,6 +746,8 @@ async def warmup_account(account_id):
             except Exception:
                 pass
         _WARMUP_RUNNING.discard(account_id)
+        _WARMUP_PAUSED.discard(account_id)
+        _WARMUP_STOP.discard(account_id)
 
 
 async def warmup_all():

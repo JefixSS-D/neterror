@@ -23,7 +23,13 @@ async def main():
     print(f"[login] API_ID: {api_id}")
     print(f"[login] Запускаю вход в Telegram...")
 
-    client = TelegramClient(session_name, int(api_id), api_hash)
+    from core import proxies as _proxies
+    try:
+        _kw = await _proxies.client_kwargs_for_session(session_name)
+    except _proxies.ProxyRequiredError as e:
+        print(f"ОШИБКА: {e}")
+        return
+    client = TelegramClient(session_name, int(api_id), api_hash, **_kw)
     await client.start()
 
     me = await client.get_me()

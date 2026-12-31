@@ -337,8 +337,11 @@ async def _open_account(account_id: int):
     api_hash = cfg.get("api_hash") or ""
     if not api_id or not api_hash:
         raise ValueError("Не настроены api_id/api_hash (⚙️ Настройки → Telegram)")
-    client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash,
-                            **await prox.client_kwargs_for_account(int(acc["id"])))
+    try:
+        _kw = await prox.client_kwargs_for_account(int(acc["id"]))
+    except prox.ProxyRequiredError as e:
+        raise ValueError(str(e))
+    client = TelegramClient(resolve_session_path(acc["session_file"]), api_id, api_hash, **_kw)
     await asyncio.wait_for(client.connect(), timeout=30)
     if not await client.is_user_authorized():
         try:

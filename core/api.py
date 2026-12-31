@@ -142,6 +142,15 @@ async def core_startup():
     except Exception as e:  # noqa: BLE001
         print(f"[core] авто-возобновление кампаний пропущено: {e}")
 
+    # Proxy pool auto-refresh from tgproxy.pink JSON (~every 10 minutes);
+    # ensure_account_proxy still re-checks liveness before every use.
+    try:
+        from core import proxies as _prox_mod
+
+        asyncio.create_task(_prox_mod.refresh_tgproxy_periodic(600))
+    except Exception:
+        pass
+
 
 @app.get("/health")
 async def health():
@@ -395,7 +404,8 @@ async def api_accounts_list(request: Request):
         d = dict(r)
         px = await _prox.proxy_for_account(int(d["id"]))
         d["proxy"] = ({"id": px["id"], "protocol": px["protocol"], "host": px["host"],
-                       "port": px["port"], "status": px["status"]} if px else None)
+                       "port": px["port"], "status": px["status"],
+                       "country": px.get("country") or "", "latency_ms": px.get("latency_ms")} if px else None)
         accounts.append(d)
     return {"ok": True, "accounts": accounts}
 
@@ -442,6 +452,18 @@ async def api_accounts_phone_start(request: Request):
         return {"ok": True, **await tg_accounts.start_phone(str(data.get("phone", "")))}
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=400)
+
+
+@app.post("/api/accounts/{account_id}/relogin")
+async def api_accounts_relogin(account_id: int, request: Request):
+    """Reset this account's local session so the next login goes through its
+    proxy (backs the «Перезайти» home-IP-risk warning in the GUI)."""
+    from core import tg_accounts
+
+    res = await tg_accounts.relogin_account(account_id)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
 
 
 @app.post("/api/accounts/login/code")
@@ -653,18 +675,35 @@ async def api_warmup_status(request: Request):
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='proxies'")
         has_px = await cur.fetchone()
+        px_existing = set()
         if has_px:
+            cur = await db.execute("PRAGMA table_info(proxies)")
+            px_existing = {r[1] for r in await cur.fetchall()}
+        cur = await db.execute("PRAGMA table_info(accounts)")
+        acc_cols = {r[1] for r in await cur.fetchall()}
+        risk_col = ("COALESCE(a.direct_ip_risk, 0) AS direct_ip_risk,"
+                    if "direct_ip_risk" in acc_cols else "0 AS direct_ip_risk,")
+        if has_px:
+            def _sub(col, alias, empty):
+                return (f"(SELECT {col} FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS {alias},"
+                        if col in px_existing else f"{empty} AS {alias},")
+
             px_cols = ("(SELECT host FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_host,"
                        " (SELECT port FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_port,"
-                       " (SELECT protocol FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_protocol,")
+                       " (SELECT protocol FROM proxies WHERE account_id=a.id ORDER BY id DESC LIMIT 1) AS proxy_protocol,"
+                       + _sub("country", "proxy_country", "''")
+                       + _sub("latency_ms", "proxy_latency", "0")
+                       + _sub("status", "proxy_status", "''"))
         else:
-            px_cols = "'' AS proxy_host, 0 AS proxy_port, '' AS proxy_protocol,"
+            px_cols = ("'' AS proxy_host, 0 AS proxy_port, '' AS proxy_protocol, '' AS proxy_country,"
+                       " 0 AS proxy_latency, '' AS proxy_status,")
         cur = await db.execute(f"""
             SELECT a.id, a.phone, a.status AS acc_status,
                    COALESCE(w.day, 1) AS day,
                    COALESCE(w.actions_today, 0) AS actions,
                    COALESCE(w.status, 'cold') AS warm_status,
                    w.last_action_at, w.last_full_warmup_date,
+                   {risk_col}
                    {px_cols}
                    1 AS _one
             FROM accounts a LEFT JOIN warmup w ON a.id = w.account_id
@@ -676,11 +715,15 @@ async def api_warmup_status(request: Request):
     import warmup as _w
 
     running = getattr(_w, "_WARMUP_RUNNING", set()) or set()
+    paused_set = getattr(_w, "_WARMUP_PAUSED", set()) or set()
+    stopped_set = getattr(_w, "_WARMUP_STOP", set()) or set()
     for a in accounts:
         plan = _w.DAY_PLANS.get(int(a["day"]), _w.DAY_PLANS[7])
         a["plan_name"] = plan["name"]
         a["limit"] = plan.get("limit") or 0
         a["running"] = int(a["id"]) in running
+        a["paused"] = int(a["id"]) in paused_set
+        a["stopped"] = int(a["id"]) in stopped_set
         a["proxy_label"] = (f"{a.get('proxy_host')}:{a.get('proxy_port')}"
                             if a.get("proxy_host") else "")
     phones = {a["id"]: a["phone"] for a in accounts}
@@ -707,6 +750,28 @@ async def api_warmup_start(request: Request):
         return {"ok": True, "reply": f"🔥 Прогрев {row[0]} запущен — лог обновляется ниже"}
     asyncio.create_task(w.warmup_all())
     return {"ok": True, "reply": "🔥 Прогрев всех аккаунтов запущен — лог обновляется ниже"}
+
+
+@app.post("/api/warmup/control")
+async def api_warmup_control(request: Request):
+    """Pause / resume / stop a single account's warmup run (GUI phone modal)."""
+    import warmup as w
+
+    data = await request.json()
+    aid = int(data.get("account_id") or 0)
+    action = str(data.get("action") or "")
+    if not aid:
+        return JSONResponse({"ok": False, "error": "Не указан аккаунт"}, status_code=400)
+    if action == "pause":
+        w.pause_warmup(aid)
+        return {"ok": True, "reply": "⏸ Прогрев поставлен на паузу"}
+    if action == "resume":
+        w.resume_warmup(aid)
+        return {"ok": True, "reply": "▶ Прогрев продолжен"}
+    if action == "stop":
+        w.stop_warmup(aid)
+        return {"ok": True, "reply": "⏹ Прогрев остановлен"}
+    return JSONResponse({"ok": False, "error": "Неизвестное действие"}, status_code=400)
 
 
 # ===== ИИ-переписка аккаунта (вкладка «💬 ИИ-переписка» в exe) =====
@@ -1072,6 +1137,55 @@ async def api_proxies_parse(request: Request):
         return denied
     data = await request.json()
     res = await proxies.import_from_site(str(data.get("url") or ""))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/proxies/add-link")
+async def api_proxies_add_link(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    res = await proxies.add_proxy_by_link(str(data.get("link") or ""))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/proxies/qr-add")
+async def api_proxies_qr_add(request: Request):
+    import base64
+
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    data = await request.json()
+    try:
+        raw = base64.b64decode(str(data.get("image_b64") or ""))
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Битый base64 картинки"}, status_code=400)
+    if not raw:
+        return JSONResponse({"ok": False, "error": "Пустая картинка"}, status_code=400)
+    res = await proxies.add_proxy_from_qr_image(raw)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@app.post("/api/proxies/refresh-tgproxy")
+async def api_proxies_refresh_tgproxy(request: Request):
+    from core import proxies
+
+    denied = _proxies_forbidden(request)
+    if denied:
+        return denied
+    res = await proxies.import_from_tgproxy_json()
     if not res.get("ok"):
         return JSONResponse(res, status_code=400)
     return res
