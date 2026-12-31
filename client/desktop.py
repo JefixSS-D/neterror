@@ -2287,7 +2287,8 @@ class App(ctk.CTk):
         chat_sub = ctk.CTkLabel(mid, text="", font=("Segoe UI", 10), text_color=MUTED, anchor="w")
         chat_sub.pack(anchor="w")
         chat_area = ctk.CTkFrame(body, fg_color="transparent")
-        chat_area.pack(fill="x", padx=8, pady=(4, 2), height=150)
+        chat_area.configure(height=150)  # requested height goes to configure(), NOT pack() (Tk pack has no -height)
+        chat_area.pack(fill="x", padx=8, pady=(4, 2))
         bubbles = []
         for _ in range(5):
             brow = ctk.CTkFrame(chat_area, fg_color="transparent")
@@ -2833,8 +2834,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(lrow, text="🖥 Лог прогрева", font=("Segoe UI Semibold", 15), text_color=TEXT).pack(side="left")
         ctk.CTkLabel(lrow, text="свежее сверху · окно ниже телефонов · обновляется только когда есть новое",
                      font=("Segoe UI", 11), text_color=MUTED).pack(side="left", padx=10)
-        self.warm_log_box = ctk.CTkScrollableFrame(f, fg_color=BG, corner_radius=12, border_width=1, border_color="#263554")
-        self.warm_log_box.pack(fill="x", padx=22, pady=(0, 14), height=205)
+        self.warm_log_box = ctk.CTkScrollableFrame(f, fg_color=BG, corner_radius=12, border_width=1, border_color="#263554", height=205)
+        self.warm_log_box.pack(fill="x", padx=22, pady=(0, 14))
         try:
             self._warm_refresh()
         except Exception:
