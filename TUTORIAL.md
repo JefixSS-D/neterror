@@ -259,3 +259,8 @@ curl -fsSL https://raw.githubusercontent.com/JefixSS-D/neterror/main/deploy/setu
 - 🔍 Диагностика v1.2.2 показала точную причину по логу в слоте: `среда WebView2: ... COMException: Изменение режима для потока после его установки невозможно (0x80010106 RPC_E_CHANGED_MODE)`. pythonnet при старте рантайма инициализирует поток как MTA, а создание среды/контроллера WebView2 требует **STA** — среда не создавалась, страница не рендерилась (чёрный прямоугольник), при этом сам слот (один телефон 272×590, подпись аккаунта, лог) работал.
 - Фикс: перед первым импортом `clr` поток Tk явно инициализируется как STA через `CoInitializeEx(None, COINIT_APARTMENTTHREADED)`; pythonnet после этого продолжает работу с уже установленной квартирой, а WebView2 может создавать среду.
 - HRESULT инициализации пишется в слот и в `webview.log` (`COM на потоке Tk: CoInitializeEx(STA) = 0x...`). Если поток к этому моменту уже занят под MTA (HRESULT 0x80010106), слот честно показывает причину и что нужен выделенный STA-поток — вместо молчаливого чёрного телефона.
+
+## v1.2.4 — HWND в IntPtr при создании контроллера WebView2
+
+- 🔍 Лог слота v1.2.3: `CoInitializeEx(STA) = 0x00000000` ✅, «среда WebView2 создана» ✅, дальше ровно одна ошибка: `No method matches given arguments for CoreWebView2Environment.CreateCoreWebView2ControllerAsync (<class 'int'>)`. pythonnet не сматчил голый Python int на параметр `IntPtr parentWindow`.
+- Фикс: HWND слота оборачивается в `System.IntPtr` перед `CreateCoreWebView2ControllerAsync`; тип аргумента пишется в диагностику слота. Следующие ожидаемые строки лога: «контроллер WebView2 создан» → его размер → тестовая страница «WEBVIEW OK» → `NavigationCompleted[test]` → hello → страница телефона.

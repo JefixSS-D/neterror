@@ -1218,9 +1218,15 @@ class _WarmWebViewPhone:
         except Exception as e:
             self._fail(f"HWND слота телефона: {e}")
             return
-        self._diag(f"HWND слота получен ({hwnd}); создаю контроллер WebView2…")
         try:
-            self._ctrl_task = env.CreateCoreWebView2ControllerAsync(hwnd)
+            from System import IntPtr as _IntPtr
+
+            _hwnd_arg = _IntPtr(hwnd)
+        except Exception:
+            _hwnd_arg = hwnd
+        self._diag(f"HWND слота получен ({hwnd}; аргумент {type(_hwnd_arg).__name__}); создаю контроллер WebView2…")
+        try:
+            self._ctrl_task = env.CreateCoreWebView2ControllerAsync(_hwnd_arg)
         except Exception as e:
             self._fail(f"создание контроллера WebView2: {e}")
             return
