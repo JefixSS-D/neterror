@@ -3189,7 +3189,9 @@ class App(ctk.CTk):
             except Exception:
                 tok = ""
             url = base.rstrip("/") + "/warmup-live" + (f"?token={tok}" if tok else "")
-            webbrowser.open(url)
+            if not webbrowser.open(url):
+                self.toast(f"Браузер не открылся сам — адрес страницы: {url}", BAD)
+                return
             self.toast("🌐 Живой прогрев открыт в браузере (веб-панель)", OK)
         except Exception as e:
             self.toast(f"Не удалось открыть живой прогрев: {e}", BAD)

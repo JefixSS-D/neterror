@@ -65,9 +65,11 @@ header .sub{color:#8b9bb8;font-size:13px}
 .nitem.active{color:#fff}
 .nitem.active .nico{background:#45454a}
 /* --- chat screen --- */
-.cheader{flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px 8px;background:#111113;border-bottom:1px solid #1e1e20;z-index:5}
-.cheader .back{color:#fff;font-size:19px;line-height:1;padding-bottom:2px}
-.cava{width:38px;height:38px;border-radius:50%;flex:none;position:relative;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:500;color:#fff;overflow:hidden}
+.cheader{flex:none;display:flex;align-items:center;gap:8px;padding:7px 10px 9px;z-index:5}
+.cback{width:38px;height:38px;border-radius:50%;background:#1f1f1f;display:flex;align-items:center;justify-content:center;flex:none}
+.ccapsule{flex:1;display:flex;align-items:center;gap:9px;background:#1f1f1f;border-radius:999px;padding:4px 14px 4px 4px;min-width:0}
+.cright{width:38px;height:38px;border-radius:50%;background:#1f1f1f;display:flex;align-items:center;justify-content:center;gap:2px;flex:none}
+.cava{width:34px;height:34px;border-radius:50%;flex:none;position:relative;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;color:#fff;overflow:hidden}
 .cava img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .ctitle{flex:1;min-width:0}
 .ctitle .t{font-size:15.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -82,6 +84,52 @@ header .sub{color:#8b9bb8;font-size:13px}
 .msgrow.own .bubble{background:#2b5278}
 .bubble.last-in.out{border-bottom-right-radius:5px}
 .bubble.last-in.in{border-bottom-left-radius:5px}
+.bubble.last-in.out::after{content:'';position:absolute;right:-8px;bottom:0;width:11px;height:12px;background:#2b5278;border-radius:0 0 0 11px}
+.bubble.last-in.in::after{content:'';position:absolute;left:-8px;bottom:0;width:11px;height:12px;background:#1f1f1f;border-radius:0 0 11px 0}
+.stickrow{display:flex;justify-content:flex-end;padding:4px 16px 0}
+.stick{font-size:104px;line-height:1.05}
+.stickmeta{align-self:flex-end;background:#00000080;color:#fff;font-size:11.5px;border-radius:999px;padding:3px 9px;margin:2px 12px 6px}
+.stickmeta .tk{letter-spacing:-2px;color:#9a9aa0}
+.stickmeta .tk.read{color:#aeb9c6}
+.micb{background:#2b2b2d !important}
+.pfab{position:absolute;right:16px;bottom:88px;width:52px;height:52px;border-radius:50%;background:#2b2b2d;display:flex;align-items:center;justify-content:center;z-index:15;box-shadow:0 6px 18px rgba(0,0,0,.5)}
+.blackwrap{background:#000;flex:1;display:flex;flex-direction:column;min-height:0}
+.ptoprow{display:flex;align-items:center;padding:10px 14px 2px}
+.pcirc{width:42px;height:42px;border-radius:50%;background:#1f1f1f;display:flex;align-items:center;justify-content:center;flex:none}
+.pcapsm{display:flex;align-items:center;gap:14px;background:#1f1f1f;border-radius:999px;padding:10px 16px}
+.pbigava{display:flex;justify-content:center;margin:16px 0 12px}
+.pbig{width:104px;height:104px;border-radius:50%;position:relative;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:500;color:#fff;overflow:hidden;flex:none}
+.pbig img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pname2{font-size:21px;font-weight:500;text-align:center}
+.pstat{font-size:13.5px;color:#8a8a8e;text-align:center;margin-top:3px}
+.pbtns{display:flex;gap:10px;margin:16px 14px 0}
+.pbtn{flex:1;background:#1f1f1f;border-radius:16px;padding:12px 4px 10px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12.5px;color:#fff}
+.pbal{align-self:center;background:#1f1f1f;color:#fff;font-size:13px;border-radius:999px;padding:6px 16px;margin-top:12px}
+.pcard{background:#1f1f1f;border-radius:18px;margin:16px 14px 0;padding:16px 18px}
+.prow2{margin-bottom:16px}
+.prow2:last-child{margin-bottom:2px}
+.pv{font-size:16px}
+.pl{font-size:13px;color:#8a8a8e;margin-top:2px}
+.ptabs{align-self:center;display:flex;background:#1f1f1f;border-radius:999px;padding:4px;margin-top:18px}
+.ptabs span{padding:8px 18px;border-radius:999px;font-size:14px;color:#8a8a8e}
+.ptabs span.on{background:#000;color:#fff}
+.ppubs{text-align:center;font-size:16px;margin-top:26px;line-height:1.55;padding:0 24px}
+.padd{align-self:center;background:#8a8a8e;color:#000;font-weight:600;border-radius:999px;padding:9px 26px;margin-top:14px;font-size:14px}
+.sethead{display:flex;align-items:center;gap:14px;padding:14px 18px 4px}
+.setava{width:64px;height:64px;border-radius:50%;position:relative;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:500;color:#fff;flex:none;overflow:hidden}
+.setava img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.setcard{background:#1f1f1f;border-radius:18px;margin:14px 12px 0;padding:8px 0}
+.setlab{font-size:13px;color:#8a8a8e;padding:6px 18px 10px}
+.setrow{display:flex;align-items:center;gap:14px;padding:9px 18px}
+.setrow2{display:flex;align-items:center;gap:12px;padding:6px 18px 10px}
+.setico{width:38px;height:38px;border-radius:11px;flex:none;display:flex;align-items:center;justify-content:center}
+.settxt{display:flex;flex-direction:column;flex:1;min-width:0}
+.sett{font-size:15.5px}
+.setsub{font-size:13px;color:#8a8a8e;margin-top:1px}
+.setmini{width:34px;height:34px;border-radius:50%;position:relative;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:500;color:#fff;overflow:hidden;flex:none}
+.setmini img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.setcnt{background:#434347;border-radius:999px;min-width:26px;height:26px;font-size:13px;display:flex;align-items:center;justify-content:center;padding:0 8px}
+.setchev{color:#8a8a8e;font-size:20px}
 .bubble img.ph{display:block;width:100%;max-width:230px;border-radius:9px;margin-bottom:4px}
 .bmeta{display:flex;justify-content:flex-end;gap:4px;align-items:center;font-size:11px;color:#9a9aa0;margin-top:3px}
 .bmeta .tk{letter-spacing:-2px}
@@ -90,7 +138,7 @@ header .sub{color:#8b9bb8;font-size:13px}
 .ctoast{align-self:center;background:#8c1d18;color:#fff;font-size:13px;border-radius:12px;padding:8px 14px;margin:6px 0;max-width:92%;text-align:center}
 .cwait{align-self:center;background:#7c4a03;color:#fff;font-size:13px;border-radius:999px;padding:6px 14px;margin:6px 0}
 .cinput{flex:none;display:flex;align-items:center;gap:8px;padding:8px 10px 16px}
-.cinput .box{flex:1;height:42px;border-radius:21px;background:#1f1f1f;display:flex;align-items:center;padding:0 14px;color:#8a8a8e;font-size:15px;overflow:hidden;white-space:nowrap}
+.cinput .box{flex:1;height:42px;border-radius:21px;background:#1f1f1f;display:flex;align-items:center;gap:8px;padding:0 10px;color:#8a8a8e;font-size:15px;overflow:hidden;white-space:nowrap}
 .cinput .box .typed{color:#fff}
 .cinput .box .caret{display:inline-block;width:2px;height:18px;background:#2aabee;margin-left:2px;vertical-align:-3px;animation:blink 1s steps(1) infinite}
 @keyframes blink{50%{opacity:0}}
@@ -163,15 +211,15 @@ function statusBarHTML(){ return '<div class="pcam"><i></i></div><div class="pst
  +'<svg width="17" height="12" viewBox="0 0 17 12" fill="#fff"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0.5" width="3" height="11.5" rx="1"/></svg>'
  +'<svg width="25" height="12" viewBox="0 0 27 12"><rect x="0.7" y="0.7" width="21" height="10.6" rx="3" fill="none" stroke="#8a8a8e" stroke-width="1.2"/><rect x="2.4" y="2.4" width="13" height="7.2" rx="1.8" fill="#fff"/><rect x="23.2" y="3.6" width="2.6" height="4.8" rx="1.2" fill="#8a8a8e"/></svg>'
  +'</span></div>'; }
-function navHTML(){ var ic='<div class="nico">%s</div><span>%s</span>';
+function navHTML(active){
+ var ic='<div class="nico">%s</div><span>%s</span>';
  var chat='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M4 4h16a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 16H9.5L4 20.5V5.5A1.5 1.5 0 0 1 4 4z" transform="translate(-.5 0)"/></svg>';
  var pers='<svg width="20" height="20" viewBox="0 0 24 24" fill="#9a9aa0"><circle cx="12" cy="8" r="3.7"/><path d="M4.8 20.4c1.2-3.8 3.9-5.7 7.2-5.7s6 1.9 7.2 5.7z"/></svg>';
  var gear='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9a9aa0" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="3.3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/></svg>';
- return '<div class="pnav">'
-  +'<div class="nitem active">'+ic.replace('%s',chat).replace('%s','Чаты')+'</div>'
-  +'<div class="nitem">'+ic.replace('%s',pers).replace('%s','Контакты')+'</div>'
-  +'<div class="nitem">'+ic.replace('%s',gear).replace('%s','Настройки')+'</div>'
-  +'<div class="nitem">'+ic.replace('%s',pers).replace('%s','Профиль')+'</div></div>'; }
+ function item(key,icon,label){ return '<div class="nitem'+(active===key?' active':'')+'">'+ic.replace('%s',icon).replace('%s',label)+'</div>'; }
+ return '<div class="pnav">'+item('chat',chat,'Чаты')+item('contacts',pers,'Контакты')+item('settings',gear,'Настройки')+item('profile',pers,'Профиль')+'</div>';
+}
+
 function listHTML(scr){
  var rows='';
  (scr.dialogs||[]).forEach(function(d){
@@ -192,25 +240,29 @@ function listHTML(scr){
   +'<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>'
   +'</div></div>'
   +'<div class="psearch"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8a8a8e" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span>Поиск</span></div>'
-  +'<div class="plist" data-scroll>'+rows+empty+'</div>'+navHTML()+(scr.demo?'<div class="pbadge">ДЕМО</div>':'')+'<div class="phome"></div>';
+  +'<div class="plist" data-scroll>'+rows+empty+'</div>'+navHTML('chat')+'<div class="pfab"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div>'+(scr.demo?'<div class="pbadge">ДЕМО</div>':'')+'<div class="phome"></div>';
 }
+var MONTHS_RU=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
 function dateLabel(iso){
  if(!iso) return '';
  var d=new Date(iso+'T00:00:00'); if(isNaN(d)) return iso;
  var now=new Date(); var day=new Date(now.getFullYear(),now.getMonth(),now.getDate());
  var diff=Math.round((day-d)/86400000);
  if(diff===0) return 'Сегодня'; if(diff===1) return 'Вчера';
- var p=function(n){return (n<10?'0':'')+n;}; return p(d.getDate())+'.'+p(d.getMonth()+1)+'.'+d.getFullYear();
+ var s=d.getDate()+' '+MONTHS_RU[d.getMonth()];
+ if(d.getFullYear()!==now.getFullYear()) s+=' '+d.getFullYear();
+ return s;
 }
+
 function chatHTML(scr){
  var chat=scr.chat||{};
  var sub=chat.subtitle||'';
  var typing=(scr.phase==='typing');
  if(typing) sub='печатает…';
- var h='<div class="cheader"><span class="back">‹</span>'+avatarHTML(chat,'cava')
-   +'<div class="ctitle"><div class="t">'+esc(chat.title||'Чат')+'</div><div class="s'+(typing?' ctyping-sub':'')+'">'+esc(sub||'был(а) недавно')+'</div></div>'
-   +'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>'
-   +'<svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg></div>';
+ var h='<div class="cheader"><div class="cback"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></div>'
+  +'<div class="ccapsule">'+avatarHTML(chat,'cava')+'<div class="ctitle"><div class="t">'+esc(chat.title||'Чат')+'</div><div class="s'+(typing?' ctyping-sub':'')+'">'+esc(sub||'был(а) недавно')+'</div></div></div>'
+  +'<div class="cright"><svg width="17" height="17" viewBox="0 0 24 24" fill="#fff"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.4c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1l-2.2 2.2z"/></svg>'
+  +'<svg width="16" height="16" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg></div></div>';
  var msgs=scr.messages||[]; var body='';
  if(scr.phase==='waiting' && scr.wait_seconds){ body+='<div class="cwait">⏳ Ждёт '+scr.wait_seconds+' сек (лимит Telegram)</div>'; }
  if(scr.error){ body+='<div class="ctoast">'+esc(scr.error)+'</div>'; }
@@ -220,6 +272,12 @@ function chatHTML(scr){
    var next=msgs[i+1];
    var lastIn=!next || !!next.out!==!!m.out || (next.date||'')!==(m.date||'');
    var own=!!m.out;
+   if(m.sticker){
+     var em=String(m.sticker).length<=4?String(m.sticker):'🙂';
+     body+='<div class="stickrow"><div class="stick">'+esc(em)+'</div></div>';
+     body+='<div class="stickmeta">'+esc(m.time||'')+(own?' <span class="tk'+(m.ticks>=2?' read':'')+'">'+(m.ticks>=2?'✓✓':'✓')+'</span>':'')+'</div>';
+     return;
+   }
    var inner='';
    if(m.photo){ inner+='<img class="ph" src="'+esc(mediaUrl(m.photo))+'" onerror="this.remove()">'; }
    inner+='<span>'+esc(m.text||'').replace(/\n/g,'<br>')+'</span>';
@@ -230,15 +288,78 @@ function chatHTML(scr){
    body+='<div class="msgrow '+(own?'own':'')+'"><div class="bubble '+(own?'out':'in')+(lastIn?' last-in':'')+'">'+inner+'</div></div>';
  });
  var typed=scr.typing_text||'';
- var input='<div class="cinput"><div class="box">'+(typed?esc(typed)+'<span class="caret"></span>':'Сообщение')+'</div>'
-   +'<div class="sendb"><svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><path d="M3.4 20.4l17.8-7.5c.8-.3.8-1.5 0-1.8L3.4 3.6c-.7-.3-1.5.2-1.5 1v5.4c0 .6.4 1.1 1 1.2l10.7.8-10.7.8c-.6.1-1 .6-1 1.2v5.4c0 .8.8 1.3 1.5 1z"/></svg></div></div>';
+ var emojiIc='<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#8a8a8e" stroke-width="1.9"><circle cx="12" cy="12" r="8.6"/><circle cx="9" cy="10" r="1.1" fill="#8a8a8e" stroke="none"/><circle cx="15" cy="10" r="1.1" fill="#8a8a8e" stroke="none"/><path d="M8.3 14.2a4.6 4.6 0 0 0 7.4 0" stroke-linecap="round"/></svg>';
+ var clipIc='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8a8a8e" stroke-width="1.9" stroke-linecap="round"><path d="M20.6 11.2l-9.4 9.4a5.2 5.2 0 0 1-7.4-7.4l9.7-9.7a3.7 3.7 0 0 1 5.2 5.2l-9.7 9.7a2.2 2.2 0 0 1-3.1-3.1l8.9-8.9"/></svg>';
+ var micIc='<svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>';
+ var sendIc='<svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><path d="M3.4 20.4l17.8-7.5c.8-.3.8-1.5 0-1.8L3.4 3.6c-.7-.3-1.5.2-1.5 1v5.4c0 .6.4 1.1 1 1.2l10.7.8-10.7.8c-.6.1-1 .6-1 1.2v5.4c0 .8.8 1.3 1.5 1z"/></svg>';
+ var btn=typed?'<div class="sendb">'+sendIc+'</div>':'<div class="sendb micb">'+micIc+'</div>';
+ var input='<div class="cinput"><div class="box">'+emojiIc+(typed?'<span class="typed">'+esc(typed)+'</span><span class="caret"></span>':'<span>Сообщение</span>')+'<span style="margin-left:auto;display:flex">'+clipIc+'</span></div>'+btn+'</div>';
  return statusBarHTML()+h+'<div class="cbody" data-scroll>'+body+'</div>'+input+(scr.demo?'<div class="pbadge">ДЕМО</div>':'')+'<div class="phome"></div>';
+}
+
+var IC_GRID='<svg width="19" height="19" viewBox="0 0 24 24" fill="#fff"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>';
+var IC_DOTS='<svg width="17" height="17" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/></svg>';
+var IC_CAM='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9"><path d="M4 8.5h3l2-2.5h6L17 8.5h3v10H4z"/><circle cx="12" cy="13" r="3.2"/></svg>';
+var IC_PEN='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1z"/></svg>';
+var IC_GEAR='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="3.3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/></svg>';
+function profileHTML(scr){
+ var p=scr.profile||{}; var own=!!p.own;
+ var rows='';
+ function row(v,l){ if(v==null||v==='') return; rows+='<div class="prow2"><div class="pv">'+esc(v)+'</div><div class="pl">'+esc(l)+'</div></div>'; }
+ row(p.phone,'Телефон'); row(p.bio,'О себе'); row(p.username,'Имя пользователя'); row(p.birthday,'День рождения');
+ var btns=own?'<div class="pbtns">'
+   +'<div class="pbtn">'+IC_CAM+'<span>Выбрать фото</span></div>'
+   +'<div class="pbtn">'+IC_PEN+'<span>Изменить</span></div>'
+   +'<div class="pbtn">'+IC_GEAR+'<span>Настройка</span></div></div>':'';
+ var bal=(own&&p.balance!=null)?'<div class="pbal">Баланс: ◆ '+esc(p.balance)+' ›</div>':'';
+ var pubs=own?'<div class="ptabs"><span class="on">Публикации</span><span>Архив публикаций</span></div><div class="ppubs">Публикаций пока нет...<br><span style="color:#8a8a8e">Публикуйте фотографии и видео в своём профиле</span></div><div class="padd">📷&nbsp; Добавить</div>':'';
+ return '<div class="blackwrap">'+statusBarHTML()
+  +'<div class="ptoprow"><div class="pcirc">'+IC_GRID+'</div><span style="flex:1"></span><div class="pcirc">'+IC_DOTS+'</div></div>'
+  +'<div class="pbigava">'+avatarHTML(Object.assign({},p,{id:p.id||777001}),'pbig')+'</div>'
+  +'<div class="pname2">'+esc(p.name||'Профиль')+'</div>'
+  +(p.status?'<div class="pstat">'+esc(p.status)+'</div>':'')
+  +btns+bal
+  +(rows?'<div class="pcard">'+rows+'</div>':'')
+  +pubs
+  +'<div style="flex:1"></div>'+navHTML('profile')+'<div class="phome"></div></div>'+(scr.demo?'<div class="pbadge">ДЕМО</div>':'');
+}
+function settingsHTML(scr){
+ var p=scr.profile||{};
+ function ico(bg,svg){ return '<div class="setico" style="background:'+bg+'">'+svg+'</div>'; }
+ var gPerson='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="8" r="3.7"/><path d="M4.8 20.4c1.2-3.8 3.9-5.7 7.2-5.7s6 1.9 7.2 5.7z"/></svg>';
+ var gChat='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M4 4h16a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 16H9.5L4 20.5V5.5A1.5 1.5 0 0 1 4 4z" transform="translate(-.5 0)"/></svg>';
+ var gKey='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round"><circle cx="8" cy="15" r="4.4"/><path d="M11 12L20 3M16.5 5.5l3 3M13.8 8.2l2.2 2.2"/></svg>';
+ var gSpk='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M4 9.5v5h3.5L12 20V4L7.5 9.5H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg>';
+ var gPie='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M12 3v9l8 1.2A9 9 0 0 1 3 12a9 9 0 0 1 9-9z"/></svg>';
+ var gFolder='<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M3.5 6a1.8 1.8 0 0 1 1.8-1.8h4.4c.5 0 1 .2 1.3.6l1.6 2h6.1a1.8 1.8 0 0 1 1.8 1.8v8.6a1.8 1.8 0 0 1-1.8 1.8H5.3A1.8 1.8 0 0 1 3.5 17.2V6z"/></svg>';
+ var gLap='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9"><rect x="5" y="5" width="14" height="10" rx="1.6"/><path d="M3 19h18" stroke-linecap="round"/></svg>';
+ var gBatt='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9"><rect x="3" y="8" width="15" height="8" rx="2.4"/><path d="M20.5 10.8v2.4" stroke-linecap="round"/><rect x="5" y="10" width="7" height="4" rx="1.2" fill="#fff" stroke="none"/></svg>';
+ var rowsData=[
+  ['#2aabee',gPerson,'Аккаунт','Номер, имя пользователя, «О себе»'],
+  ['#eda12f',gChat,'Настройки чатов','Обои, ночной режим, анимации'],
+  ['#64b35c',gKey,'Конфиденциальность','Время захода, устройства, ключи доступа'],
+  ['#e17076',gSpk,'Уведомления','Звуки, звонки, счётчик сообщений'],
+  ['#2aabee',gPie,'Данные и память','Настройки загрузки медиафайлов'],
+  ['#5ca9e6',gFolder,'Папки с чатами','Сортировка чатов по папкам'],
+  ['#5ca9e6',gLap,'Устройства','Управление активными сеансами'],
+  ['#eda12f',gBatt,'Энергосбережение','Экономия энергии при низком заряде']
+ ];
+ var rows=rowsData.map(function(r){ return '<div class="setrow">'+ico(r[0],r[1])+'<div class="settxt"><span class="sett">'+esc(r[2])+'</span><span class="setsub">'+esc(r[3])+'</span></div></div>'; }).join('');
+ var headLine=[p.phone,p.username].filter(Boolean).join(' • ');
+ return '<div class="blackwrap">'+statusBarHTML()
+  +'<div class="ptoprow"><div class="pcirc">'+IC_GRID+'</div><span style="flex:1"></span><div class="pcapsm"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>'+IC_DOTS+'</div></div>'
+  +'<div class="sethead">'+avatarHTML(Object.assign({},p,{id:p.id||777001}),'setava')+'<div style="min-width:0"><div class="pname2" style="font-size:19px;text-align:left">'+esc(p.name||'Мой аккаунт')+'</div>'+(headLine?'<div class="pstat" style="text-align:left">'+esc(headLine)+'</div>':'')+'</div></div>'
+  +'<div class="setcard"><div class="setlab">Аккаунты</div><div class="setrow2">'+avatarHTML({id:5,title:'Мой аккаунт'},'setmini')+'<span class="sett" style="flex:1">Мой аккаунт</span><span class="setcnt">1</span><span class="setchev">›</span></div></div>'
+  +'<div class="setcard">'+rows+'</div>'
+  +'<div style="flex:1"></div>'+navHTML('settings')+'<div class="phome"></div></div>'+(scr.demo?'<div class="pbadge">ДЕМО</div>':'');
 }
 function emptyHTML(){
  return statusBarHTML()+'<div class="pempty" style="padding-top:150px">Нет экрана прогрева.<br>Запустите прогрев — здесь откроется настоящий телефон аккаунта.</div><div class="phome"></div>';
 }
 function phoneInnerHTML(acc,scr){
  if(!scr) return emptyHTML();
+ if(scr.kind==='settings') return settingsHTML(scr);
+ if((scr.phase==='profile'||scr.kind==='profile')&&scr.profile) return profileHTML(scr);
  if(scr.chat) return chatHTML(scr);
  if(scr.dialogs && scr.dialogs.length) return listHTML(scr);
  if(scr.kind==='list') return listHTML(scr);
@@ -369,6 +490,7 @@ function demoChatBase(){
   chat:{id:900001,title:'ДЕМО · Группа тестировщиков',subtitle:'128 участников',photo:''},
   messages:[
    {id:1,out:false,text:'Привет! Так выглядит настоящий чат — пузыри, время, хвостики.',photo:'',time:'12:01',date:'2026-12-31',ticks:0,reactions:[{emoji:'❤️',count:1,me:false}]},
+   {id:20,out:true,sticker:'🦍',text:'',photo:'',time:'12:02',date:'2026-12-31',ticks:2,reactions:[]},
    {id:2,out:true,text:'Вижу: чат, пузыри и время',photo:'',time:'12:02',date:'2026-12-31',ticks:2,reactions:[]}
   ],dialogs:DEMO_DIALOGS};
 }
@@ -384,6 +506,8 @@ function runDemo(){
     typeTimer=setInterval(function(){ i++; chat.typing_text=txt.slice(0,i); renderPhones(); if(i>=txt.length){ clearInterval(typeTimer); } },85);
   },
   function(){ if(typeTimer) clearInterval(typeTimer); var chat=demoChatBase(); chat.messages.push({id:3,out:true,text:'Привет! Это демо живого телефона',photo:'',time:'12:03',date:'2026-12-31',ticks:2,reactions:[]}); chat.messages[0].reactions=[{emoji:'❤️',count:1,me:true}]; demoScr=chat; renderPhones(); },
+  function(){ demoScr={kind:'profile',demo:true,profile:{own:true,id:777001,name:'ДЕМО · Мой профиль',username:'@demo_profile',phone:'+1 (•••) •••-••00',bio:'Демо-текст о себе',birthday:'•• •••• (•• лет)',status:'в сети',balance:0,photo:''}}; renderPhones(); },
+  function(){ demoScr={kind:'settings',demo:true,profile:{id:777001,name:'ДЕМО · Мой профиль',username:'@demo_profile',phone:'+1 (•••) •••-••00',photo:''}}; renderPhones(); },
   function(){ demoScr={kind:'list',demo:true,dialogs:DEMO_DIALOGS}; renderPhones(); }
  ];
  demoTimer=setInterval(function(){ if(step<seq.length){ seq[step](); step++; } else { stopDemo(); } },2600);
