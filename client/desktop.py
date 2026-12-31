@@ -25,6 +25,31 @@ except ImportError:
 from client.api import ClientAPI, SERVER_URL, plan_bulk_assign, update_available
 from client import phone_web as _phone_web
 
+def _enable_crash_log():
+    """faulthandler -> crash.log BESIDE THE EXE (frozen) / repo root (dev).
+
+    A native fault (access violation from a GC'd COM delegate, renderer
+    crash) kills the process without a Python traceback; faulthandler dumps
+    every thread's stack into crash.log so the cause is diagnosable.
+    """
+    global _CRASH_LOG_FH
+    try:
+        import faulthandler
+
+        if getattr(sys, "frozen", False):
+            _base = Path(sys.executable).resolve().parent
+        else:
+            _base = Path(__file__).resolve().parent.parent
+        _CRASH_LOG_FH = open(_base / "crash.log", "a", encoding="utf-8", buffering=1)
+        faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
+    except Exception:
+        _CRASH_LOG_FH = None
+
+
+_CRASH_LOG_FH = None
+_enable_crash_log()
+
+
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
@@ -991,6 +1016,7 @@ def _wv_log(msg):
             logp.parent.mkdir(parents=True, exist_ok=True)
             with open(logp, "a", encoding="utf-8") as f:
                 f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+                f.flush()
     except Exception:
         pass
 
@@ -1092,13 +1118,6 @@ def _wv_load_runtime():
     _wv_log("этап 4/4 OK: типы WebView2.Core получены")
     return _WV_RUNTIME
 
-_WV_JS_ERROR_HOOK = (
-    "window.addEventListener('error',function(e){try{window.chrome.webview.postMessage("
-    "JSON.stringify({type:'jserror',source:'window.onerror',message:String(e.message||e.error||'error')}))}catch(_){}});"
-    "try{var _wvCe=console.error;console.error=function(){try{window.chrome.webview.postMessage("
-    "JSON.stringify({type:'jserror',source:'console.error',message:Array.prototype.map.call(arguments,String).join(' ')}))}catch(_){}"
-    "_wvCe.apply(console,arguments);};}catch(_){}"
-)
 
 class _WarmWebViewPhone:
     """Chat-list phone on a child WebView2 controller parented to a Tk frame HWND.
@@ -1127,6 +1146,9 @@ class _WarmWebViewPhone:
         self._nav_stage = None
         self._test_ok = False
         self._last_bounds_logged = None
+        self._event_delegates = []
+        self._nav_after = None
+        self._nav_after2 = None
         try:
             host_frame.bind("<Configure>", lambda e: self._schedule_resize())
         except Exception:
@@ -1270,6 +1292,36 @@ class _WarmWebViewPhone:
             return
         self._poll_after = self.app.after(120, self._poll_controller)
 
+    def _wv_subscribe(self, obj, event_name, handler, delegate_type_names=()):
+        """Subscribe with an EXPLICITLY KEPT delegate object.
+
+        pythonnet event delegates whose managed wrapper gets garbage-collected
+        crash the process (access violation) when the native side fires the
+        event. The delegate (and the bound handler) are stored on self for the
+        phone's whole lifetime, so they can never be collected.
+        """
+        _delegate = None
+        for _tn in delegate_type_names:
+            try:
+                _tmod = __import__("Microsoft.Web.WebView2.Core", fromlist=[_tn])
+                _delegate = getattr(_tmod, _tn)(handler)
+                break
+            except Exception:
+                _delegate = None
+        if _delegate is None:
+            _delegate = handler
+        self._event_delegates.append(_delegate)
+        if _delegate is not handler:
+            self._event_delegates.append(handler)
+        try:
+            _ev = getattr(obj, event_name)
+            _ev += _delegate
+            self._diag(f"событие {event_name} подписано (делегат сохранён от GC)")
+            return True
+        except Exception as e:
+            self._diag(f"событие {event_name} не подписано: {e}", bad=True)
+            return False
+
     def _on_controller(self, controller):
         try:
             self._controller = controller
@@ -1289,38 +1341,19 @@ class _WarmWebViewPhone:
             media_root = _warm_cache_path("")
             core.SetVirtualHostNameToFolderMapping("app.local", str(webroot), kind.Allow)
             core.SetVirtualHostNameToFolderMapping("media.local", str(media_root), kind.Allow)
-            try:
-                core.WebMessageReceived += self._on_web_message
-            except Exception as e:
-                self._diag(f"WebMessageReceived не подписан: {e}", bad=True)
-            try:
-                core.NavigationCompleted += self._on_nav_completed
-            except Exception as e:
-                self._diag(f"NavigationCompleted не подписан: {e}", bad=True)
-            try:
-                core.DOMContentLoaded += self._on_dom_loaded
-            except Exception as e:
-                self._diag(f"DOMContentLoaded не подписан: {e}", bad=True)
-            try:
-                core.BrowserProcessExited += self._on_browser_exited
-            except Exception as e:
-                self._diag(f"BrowserProcessExited не подписан: {e}", bad=True)
-            try:
-                core.RenderProcessExited += self._on_render_exited
-            except Exception as e:
-                self._diag(f"RenderProcessExited не подписан: {e}", bad=True)
-            for _hook_name in ("AddScriptToExecuteOnDocumentCreatedAsync", "AddScriptToExecuteOnDocumentCreatedCallback"):
-                try:
-                    _hook = getattr(core, _hook_name, None)
-                    if _hook is None:
-                        continue
-                    _hook(_WV_JS_ERROR_HOOK)
-                    self._diag(f"JS-хук ошибок установлен ({_hook_name})")
-                    break
-                except Exception as e:
-                    self._diag(f"JS-хук {_hook_name} не встал: {e}", bad=True)
-            else:
-                self._diag("JS-хук ошибок: в этой сборке DLL нет ни одного метода", bad=True)
+            # v1.2.6 (crash hunt): NO NavigationCompleted / DOMContentLoaded /
+            # WebMessageReceived subscriptions and NO JS hook. v1.2.5 died
+            # right after the first Navigate — the prime suspect is a pythonnet
+            # delegate collected by GC before the first event fired. Only the
+            # two process-failure events stay, with kept-alive delegates:
+            # BrowserProcessExited belongs to the ENVIRONMENT, ProcessFailed
+            # belongs to CoreWebView2. Navigation is sequenced by Tk timers.
+            _env = _WV_ENV_STATE.get("env")
+            if _env is not None:
+                self._wv_subscribe(_env, "BrowserProcessExited", self._on_browser_exited,
+                                   ("CoreWebView2BrowserProcessExitedEventHandler", "CoreWebView2BrowserExitedEventHandler"))
+            self._wv_subscribe(core, "ProcessFailed", self._on_process_failed,
+                               ("CoreWebView2ProcessFailedEventHandler",))
             try:
                 self._rect_cls = type(controller.Bounds)
             except Exception:
@@ -1332,46 +1365,36 @@ class _WarmWebViewPhone:
             self._ready = True
             if self._pending is not None:
                 self._push(self._pending)
+            try:
+                self._nav_after = self.app.after(1500, self._advance_to_phone)
+            except Exception:
+                pass
         except Exception as e:
             self._fail(f"инициализация страницы телефона: {e}")
 
     def _advance_to_phone(self):
-        if self._test_ok or self._nav_stage == "phone":
+        # Timed sequencing (no navigation events): the test page had ~1.5 s.
+        self._nav_after = None
+        if self._failed or self._nav_stage == "phone":
             return
         self._test_ok = True
         self._nav_stage = "phone"
         self._last_json = None
-        self._diag("тестовая страница OK — открываю страницу телефона…")
+        self._diag("открываю страницу телефона (phone.html)…")
         try:
             self._core.Navigate("https://app.local/phone.html")
         except Exception as e:
             self._fail(f"Navigate на страницу телефона: {e}")
+            return
+        try:
+            self._nav_after2 = self.app.after(1200, self._after_phone_nav)
+        except Exception:
+            pass
 
-    def _on_browser_exited(self, sender, args):
-        try:
-            kind = str(args.ExitKind)
-        except Exception:
-            kind = "?"
-        self._diag(f"Браузерный процесс WebView2 завершился: {kind}", bad=True)
-
-    def _on_render_exited(self, sender, args):
-        try:
-            kind = str(args.ExitKind)
-        except Exception:
-            kind = "?"
-        self._diag(f"Рендер-процесс страницы завершился: {kind}", bad=True)
-
-    def _on_nav_completed(self, sender, args):
-        stage = getattr(self, "_nav_stage", None) or "?"
-        try:
-            ok = bool(args.IsSuccess)
-        except Exception:
-            ok = None
-        try:
-            status = str(args.WebErrorStatus)
-        except Exception:
-            status = "?"
-        self._diag(f"NavigationCompleted[{stage}]: success={ok} WebErrorStatus={status}", bad=(ok is False))
+    def _after_phone_nav(self):
+        self._nav_after2 = None
+        if self._failed:
+            return
         self._last_json = None
         try:
             if self._controller is not None:
@@ -1379,37 +1402,23 @@ class _WarmWebViewPhone:
         except Exception:
             pass
         self._schedule_resize()
-        if ok is False:
-            self._fail(f"страница '{stage}' не загрузилась (WebErrorStatus={status})")
-            return
-        if stage == "test":
-            self._advance_to_phone()
+        if self._pending is not None:
+            self._push(self._pending)
+        self._diag("страница телефона открыта (навигация по таймеру, без событий)")
 
-    def _on_dom_loaded(self, sender, args):
-        stage = getattr(self, "_nav_stage", None) or "?"
-        self._diag(f"DOMContentLoaded[{stage}]")
+    def _on_browser_exited(self, sender, args):
+        self._diag("Браузерный процесс WebView2 завершился (среда)", bad=True)
 
-    def _on_web_message(self, sender, args):
-        payload = None
+    def _on_process_failed(self, sender, args):
         try:
-            raw = getattr(args, "WebMessageAsJson", None)
-            if raw:
-                import json as _json
-
-                payload = _json.loads(raw)
+            kind = str(args.ExitKind)
         except Exception:
-            payload = None
-        if not isinstance(payload, dict):
-            return
-        mtype = payload.get("type")
-        if mtype == "hello":
-            self._diag(f"JS hello со страницы '{payload.get('page')}' (мост работает)")
-            if (payload.get("page") or "") == "test":
-                self._advance_to_phone()
-        elif mtype == "jserror":
-            self._diag(f"JS ОШИБКА [{payload.get('source')}]: {str(payload.get('message') or '')[:140]}", bad=True)
-        # Slice step: taps from the page are received but not acted on yet
-        # (opening a chat inside the phone is step 2).
+            kind = "?"
+        try:
+            reason = str(args.Reason)
+        except Exception:
+            reason = "?"
+        self._diag(f"Процесс страницы упал (ProcessFailed): kind={kind} reason={reason}", bad=True)
 
     def set_state(self, payload):
         if self._failed or payload is None:
@@ -1499,6 +1508,14 @@ class _WarmWebViewPhone:
             pass  # transient during layout; the next Configure retries
 
     def destroy(self):
+        for _attr in ("_nav_after", "_nav_after2"):
+            _aid = getattr(self, _attr, None)
+            if _aid is not None:
+                try:
+                    self.app.after_cancel(_aid)
+                except Exception:
+                    pass
+                setattr(self, _attr, None)
         try:
             if self._controller is not None:
                 self._controller.Close()
