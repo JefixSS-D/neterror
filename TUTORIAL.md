@@ -264,3 +264,10 @@ curl -fsSL https://raw.githubusercontent.com/JefixSS-D/neterror/main/deploy/setu
 
 - 🔍 Лог слота v1.2.3: `CoInitializeEx(STA) = 0x00000000` ✅, «среда WebView2 создана» ✅, дальше ровно одна ошибка: `No method matches given arguments for CoreWebView2Environment.CreateCoreWebView2ControllerAsync (<class 'int'>)`. pythonnet не сматчил голый Python int на параметр `IntPtr parentWindow`.
 - Фикс: HWND слота оборачивается в `System.IntPtr` перед `CreateCoreWebView2ControllerAsync`; тип аргумента пишется в диагностику слота. Следующие ожидаемые строки лога: «контроллер WebView2 создан» → его размер → тестовая страница «WEBVIEW OK» → `NavigationCompleted[test]` → hello → страница телефона.
+
+## v1.2.5 — страницы грузятся, чиню чёрный рендер (GPU-путь композитора)
+
+- 🔍 Лог слота v1.2.4 довёл цепочку до конца: HWND/IntPtr ✅ → контроллер создан ✅ → размер 340×737 ✅ → тестовая страница `NavigationCompleted[test]: success=True` ✅ → страница телефона `success=True` ✅. Осталась одна проблема: экран чёрный при живых страницах — композитор дочернего WebView2 не выводит картинку через GPU-путь.
+- Среда WebView2 теперь создаётся с `CoreWebView2EnvironmentOptions.AdditionalBrowserArguments = "--disable-gpu"` — стандартный фикс чёрного экрана вложенного WebView2; `IsVisible` контроллера выставляется явно и перевыставляется после каждой навигации вместе с повторной установкой размера.
+- В диагностику добавлены события `BrowserProcessExited`/`RenderProcessExited` (с ExitKind) — если рендер-процесс умирает, это теперь видно в слоте.
+- JS-хук ошибок: в этой сборке DLL метода `AddScriptToExecuteOnDocumentCreatedCallback` нет — имя сверено со строками самой `Microsoft.Web.WebView2.Core.dll`, используется `AddScriptToExecuteOnDocumentCreatedAsync` (с фолбэком на старое имя).

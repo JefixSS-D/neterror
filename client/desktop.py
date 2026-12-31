@@ -1178,7 +1178,17 @@ class _WarmWebViewPhone:
             try:
                 profile = _warm_cache_path("webview2_profile")
                 profile.mkdir(parents=True, exist_ok=True)
-                st["task"] = _WV_RUNTIME["env_cls"].CreateAsync(None, str(profile), None)
+                _opts = None
+                try:
+                    from Microsoft.Web.WebView2.Core import CoreWebView2EnvironmentOptions
+
+                    _opts = CoreWebView2EnvironmentOptions()
+                    _opts.AdditionalBrowserArguments = "--disable-gpu"
+                except Exception as e:
+                    self._diag(f"опции среды WebView2 (--disable-gpu) недоступны: {e}", bad=True)
+                st["task"] = _WV_RUNTIME["env_cls"].CreateAsync(None, str(profile), _opts)
+                if _opts is not None:
+                    self._diag("среда WebView2: аргумент --disable-gpu задан")
             except Exception as e:
                 st["error"] = f"CreateAsync: {e}"
                 self._fail(f"среда WebView2: {st['error']}")
@@ -1267,6 +1277,10 @@ class _WarmWebViewPhone:
             self._core = core
             self._diag("контроллер WebView2 создан")
             try:
+                controller.IsVisible = True
+            except Exception:
+                pass
+            try:
                 core.Settings.IsWebMessageEnabled = True
             except Exception:
                 pass
@@ -1288,9 +1302,25 @@ class _WarmWebViewPhone:
             except Exception as e:
                 self._diag(f"DOMContentLoaded не подписан: {e}", bad=True)
             try:
-                core.AddScriptToExecuteOnDocumentCreatedCallback(_WV_JS_ERROR_HOOK)
+                core.BrowserProcessExited += self._on_browser_exited
             except Exception as e:
-                self._diag(f"JS-хук ошибок не установлен: {e}", bad=True)
+                self._diag(f"BrowserProcessExited не подписан: {e}", bad=True)
+            try:
+                core.RenderProcessExited += self._on_render_exited
+            except Exception as e:
+                self._diag(f"RenderProcessExited не подписан: {e}", bad=True)
+            for _hook_name in ("AddScriptToExecuteOnDocumentCreatedAsync", "AddScriptToExecuteOnDocumentCreatedCallback"):
+                try:
+                    _hook = getattr(core, _hook_name, None)
+                    if _hook is None:
+                        continue
+                    _hook(_WV_JS_ERROR_HOOK)
+                    self._diag(f"JS-хук ошибок установлен ({_hook_name})")
+                    break
+                except Exception as e:
+                    self._diag(f"JS-хук {_hook_name} не встал: {e}", bad=True)
+            else:
+                self._diag("JS-хук ошибок: в этой сборке DLL нет ни одного метода", bad=True)
             try:
                 self._rect_cls = type(controller.Bounds)
             except Exception:
@@ -1317,6 +1347,20 @@ class _WarmWebViewPhone:
         except Exception as e:
             self._fail(f"Navigate на страницу телефона: {e}")
 
+    def _on_browser_exited(self, sender, args):
+        try:
+            kind = str(args.ExitKind)
+        except Exception:
+            kind = "?"
+        self._diag(f"Браузерный процесс WebView2 завершился: {kind}", bad=True)
+
+    def _on_render_exited(self, sender, args):
+        try:
+            kind = str(args.ExitKind)
+        except Exception:
+            kind = "?"
+        self._diag(f"Рендер-процесс страницы завершился: {kind}", bad=True)
+
     def _on_nav_completed(self, sender, args):
         stage = getattr(self, "_nav_stage", None) or "?"
         try:
@@ -1329,6 +1373,12 @@ class _WarmWebViewPhone:
             status = "?"
         self._diag(f"NavigationCompleted[{stage}]: success={ok} WebErrorStatus={status}", bad=(ok is False))
         self._last_json = None
+        try:
+            if self._controller is not None:
+                self._controller.IsVisible = True
+        except Exception:
+            pass
+        self._schedule_resize()
         if ok is False:
             self._fail(f"страница '{stage}' не загрузилась (WebErrorStatus={status})")
             return
@@ -1440,7 +1490,11 @@ class _WarmWebViewPhone:
             _bounds = (w, h)
             if _bounds != self._last_bounds_logged:
                 self._last_bounds_logged = _bounds
-                self._diag(f"контроллер WebView2: размер {w}x{h}")
+                try:
+                    _rb = str(self._controller.Bounds)
+                except Exception:
+                    _rb = "?"
+                self._diag(f"контроллер WebView2: размер {w}x{h} (Bounds={_rb})")
         except Exception:
             pass  # transient during layout; the next Configure retries
 
