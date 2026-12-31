@@ -51,7 +51,71 @@ def _verify_downloaded(path: Path, expected_total: int = 0) -> None:
             raise RuntimeError("Скачанный файл не является exe (нет MZ-заголовка).")
 
 
-def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
+def _desktop_dirs() -> list:
+    """Real Desktop folders: registry User Shell Folders first (covers
+    OneDrive-redirected desktops), then ~/Desktop, then OneDrive Desktop."""
+    dirs = []
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                val = os.path.expandvars(winreg.QueryValueEx(key, "Desktop")[0] or "")
+            if val:
+                dirs.append(Path(val))
+        except Exception:
+            pass
+    for cand in (Path.home() / "Desktop", Path.home() / "OneDrive" / "Desktop"):
+        if cand.exists():
+            dirs.append(cand)
+    out, seen = [], set()
+    for d in dirs:
+        try:
+            key = str(d.resolve()).lower()
+        except Exception:
+            key = str(d).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+    return out
+
+
+def _extra_desktop_exes(target: Path) -> list:
+    """Existing net_error*.exe copies sitting on the Desktop, other than the
+    currently running exe. The updater refreshes these too — otherwise
+    launching the Desktop copy after an update triggered from Downloads /
+    AppData starts the OLD build and the user thinks the update vanished."""
+    target = Path(target)
+    try:
+        target_key = str(target.resolve()).lower()
+    except Exception:
+        target_key = str(target).lower()
+    tname = target.name.lower()
+    out, seen = [], set()
+    for d in _desktop_dirs():
+        try:
+            entries = list(d.glob("*.exe"))
+        except Exception:
+            continue
+        for p in entries:
+            n = p.name.lower()
+            if not n.startswith("net_error") or n == "net_error_bot_new.exe":
+                continue
+            if "console" in n and "console" not in tname:
+                continue  # never overwrite the console build with the windowed one
+            try:
+                key = str(p.resolve()).lower()
+            except Exception:
+                key = str(p).lower()
+            if key == target_key or key in seen:
+                continue
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def _write_update_bat(new_exe: Path, target_exe: Path, extra_exes=()) -> Path:
     """Small Windows updater (hidden console, log next to the bat).
 
     Sequence:
@@ -128,6 +192,34 @@ def _write_update_bat(new_exe: Path, target_exe: Path) -> Path:
         'del "%~f0"',
         "",
     ]
+    extras = [Path(p) for p in (extra_exes or [])]
+    if extras:
+        # Refresh other copies (e.g. the exe on the Desktop) right after the
+        # download is verified, BEFORE the main replace — so even a failed
+        # in-place replace still leaves the Desktop copy up to date.
+        block = []
+        for i, extra in enumerate(extras, 1):
+            block += [
+                f'set "EXTRA{i}={extra}"',
+                f'set "ES{i}=0"',
+                f"set /A M{i}=0",
+                f":xloop{i}",
+                f"set /A M{i}+=1",
+                f'copy /y "%SRC%" "%EXTRA{i}%" >nul 2>&1',
+                f'for %%F in ("%EXTRA{i}%") do set "ES{i}=%%~zF"',
+                f'if "%SS%"=="%ES{i}%" if not "%ES{i}"=="0" goto xok{i}',
+                f"if %M{i}% LSS 20 (",
+                "  timeout /t 1 /nobreak >nul",
+                f"  goto xloop{i}",
+                ")",
+                f'echo updater: desktop copy FAILED %EXTRA{i}% >> "%LOG%"',
+                f"goto xnext{i}",
+                f":xok{i}",
+                f'echo updater: desktop copy OK %EXTRA{i}% >> "%LOG%"',
+                f":xnext{i}",
+            ]
+        idx = lines.index(":verok") + 1
+        lines[idx:idx] = block
     bat.write_text("\r\n".join(lines), encoding="utf-8")
     return bat
 
@@ -502,7 +594,8 @@ class ClientAPI:
         if not is_frozen():
             raise RuntimeError("Замена exe работает только в собранной версии (.exe), а не в dev-режиме.")
         target = Path(sys.executable).resolve()
-        bat = _write_update_bat(Path(downloaded).resolve(), target)
+        extras = _extra_desktop_exes(target)
+        bat = _write_update_bat(Path(downloaded).resolve(), target, extras)
         flags = 0
         if os.name == "nt":
             # CREATE_NO_WINDOW: the bat AND its helper exes (timeout etc.)

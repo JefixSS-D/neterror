@@ -33,10 +33,15 @@ async def check_update(force: bool = False) -> dict:
             data = r.json()
         latest = str(data.get("tag_name") or data.get("name") or CURRENT_VERSION).lstrip("v")
         exe_url = ""
+        fallback_url = ""
         for asset in data.get("assets", []):
-            if asset.get("name", "").lower().endswith(".exe"):
+            name = (asset.get("name") or "").lower()
+            if name == "net_error_bot.exe":
                 exe_url = asset.get("browser_download_url", "")
                 break
+            if name.endswith(".exe") and not fallback_url:
+                fallback_url = asset.get("browser_download_url", "")
+        exe_url = exe_url or fallback_url
         available = parse_version(latest) > parse_version(CURRENT_VERSION)
         return {
             "current": CURRENT_VERSION,

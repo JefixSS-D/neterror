@@ -3045,7 +3045,7 @@ class App(ctk.CTk):
     def tab_update(self):
         f = self.content
         ctk.CTkLabel(f, text="⬆️ Автообновление", font=("Segoe UI Bold", 22), text_color=ACCENT).pack(anchor="w", padx=22, pady=(18, 6))
-        ctk.CTkLabel(f, text="Если выйдет новая версия — этот же exe скачает её, заменит себя (именно тот файл, с которого ты запустился, хоть на рабочем столе) и запустится снова. Браузер не открывается.",
+        ctk.CTkLabel(f, text="Если выйдет новая версия — этот же exe скачает её, заменит себя (именно тот файл, с которого ты запустился, хоть на рабочем столе) и запустится снова. Если на рабочем столе лежит ещё одна копия net_error_bot.exe — она тоже станет новой версией. Браузер не открывается.",
                      font=("Segoe UI", 12), text_color=MUTED).pack(anchor="w", padx=22)
         self._upd_info: dict = {}
         self.txt_upd = ctk.CTkTextbox(f, corner_radius=12, fg_color=BG, text_color=TEXT, font=("Segoe UI", 13))
